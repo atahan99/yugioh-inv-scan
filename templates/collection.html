@@ -1,0 +1,229 @@
+{% extends "base.html" %}
+{% block title %}Collection{% endblock %}
+{% block body %}
+<section class="collection-summary" aria-label="Collection summary">
+  <div class="summary-stat">
+    <span class="summary-label">Total cards</span>
+    <strong>{{ counts.total or 0 }}</strong>
+    <span class="summary-note">{{ counts.confirmed or 0 }} confirmed · {{ counts.needs_review or 0 }} review · {{ counts.unidentified or 0 }} unidentified</span>
+    {% if counts.type_families %}
+    <span class="summary-note type-breakdown" aria-label="Cards by type">
+      {% for name, n in counts.type_families %}{{ name }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </span>
+    {% endif %}
+    {% if counts.types %}
+    <span class="summary-note type-breakdown" aria-label="Cards per card type">
+      {% for name, n in counts.types %}{{ name }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </span>
+    {% endif %}
+  </div>
+  <div class="summary-stat summary-value{% if public_preview %} public-preview{% endif %}">
+    {% if public_preview %}
+    <span class="summary-label">Collection pricing</span>
+    <strong>Values hidden</strong>
+    <span class="summary-note">Public preview · card-level prices remain private</span>
+    {% else %}
+    <div class="summary-heading">
+      <span class="summary-label">Average estimated value</span>
+      <div class="currency-switch" role="group" aria-label="Display currency">
+        <button type="button" data-currency="usd" aria-pressed="true">USD</button>
+        <button type="button" data-currency="eur" aria-pressed="false">EUR</button>
+        <button type="button" data-currency="try" aria-pressed="false">TRY</button>
+      </div>
+    </div>
+    <strong class="currency-value"
+            data-usd="USD {{ collection_value.average.usd|money }}"
+            data-eur="EUR {{ collection_value.average.eur|money }}"
+            data-try="TRY {{ collection_value.average.try|money }}">USD {{ collection_value.average.usd|money }}</strong>
+    <span class="summary-note">{{ collection_value.priced_cards }} priced cards</span>
+    <div class="summary-range" aria-label="Estimated collection value range">
+      <span class="range-row"><b>Low</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
+      <span class="range-row"><b>High</b><span class="currency-value" data-usd="USD {{ collection_value.high.usd|money }}" data-eur="EUR {{ collection_value.high.eur|money }}" data-try="TRY {{ collection_value.high.try|money }}">USD {{ collection_value.high.usd|money }}</span></span>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="toolbar">
+  <form class="filters" method="get" action="{{ url_for('collection') }}">
+    <label>
+      Search
+      <input type="search" name="q" value="{{ q }}" placeholder="Name, set code, passcode">
+    </label>
+    <label>
+      Status
+      <select name="review">
+        <option value="">All</option>
+        <option value="confirmed" {% if review == 'confirmed' %}selected{% endif %}>Confirmed</option>
+        <option value="needs_review" {% if review == 'needs_review' %}selected{% endif %}>Needs review</option>
+        <option value="unidentified" {% if review == 'unidentified' %}selected{% endif %}>Unidentified</option>
+      </select>
+    </label>
+    <label>
+      Edition
+      <select name="edition">
+        <option value="">All</option>
+        {% for ed in ['1st Edition', 'Limited Edition', 'Unlimited', 'unknown'] %}
+          <option value="{{ ed }}" {% if edition == ed %}selected{% endif %}>{{ ed }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      Source
+      <select name="source" aria-label="Filter by source PDF">
+        <option value="">All PDFs</option>
+        {% for pdf in pdfs %}
+          <option value="{{ pdf }}" {% if source == pdf %}selected{% endif %}>{{ pdf }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      Rarity
+      <select name="rarity">
+        <option value="">All rarities</option>
+        {% for value in filter_options.rarities %}
+          <option value="{{ value }}" {% if rarity == value %}selected{% endif %}>{{ value }}</option>
+        {% endfor %}
+        {% if filter_options.has_unknown_rarity %}
+          <option value="__unknown__" {% if rarity == '__unknown__' %}selected{% endif %}>Unknown</option>
+        {% endif %}
+      </select>
+    </label>
+    <label>
+      Type
+      <select name="type">
+        <option value="">All types</option>
+        {% for value in filter_options.types %}
+          <option value="{{ value }}" {% if card_type == value %}selected{% endif %}>{{ value }}</option>
+        {% endfor %}
+        {% if filter_options.has_unknown_type %}
+          <option value="__unknown__" {% if card_type == '__unknown__' %}selected{% endif %}>Unknown</option>
+        {% endif %}
+      </select>
+    </label>
+    <label>
+      Sort
+      <select name="sort">
+        <option value="id" {% if sort == 'id' %}selected{% endif %}>ID</option>
+        <option value="price_high" {% if sort == 'price_high' %}selected{% endif %}>Price: high to low</option>
+        <option value="price_low" {% if sort == 'price_low' %}selected{% endif %}>Price: low to high</option>
+        <option value="name" {% if sort == 'name' %}selected{% endif %}>Name: A to Z</option>
+        <option value="name_desc" {% if sort == 'name_desc' %}selected{% endif %}>Name: Z to A</option>
+        <option value="set" {% if sort == 'set' %}selected{% endif %}>Set: A to Z</option>
+        <option value="set_desc" {% if sort == 'set_desc' %}selected{% endif %}>Set: Z to A</option>
+        <option value="confidence" {% if sort == 'confidence' %}selected{% endif %}>Confidence: high to low</option>
+        <option value="confidence_low" {% if sort == 'confidence_low' %}selected{% endif %}>Confidence: low to high</option>
+        <option value="status" {% if sort == 'status' %}selected{% endif %}>Status</option>
+      </select>
+    </label>
+    <button type="submit">Apply</button>
+  </form>
+  <details class="process-box">
+    <summary>Process a scan</summary>
+    <form class="process" method="post" action="{{ url_for('start_process') }}">
+      <label>
+        PDF
+        <select name="pdf" required>
+          {% for pdf in pdfs %}
+            <option value="{{ pdf }}">{{ pdf }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Pages
+        <input name="pages" placeholder="1-2" aria-label="Page range">
+      </label>
+      <button type="submit" {% if job.running %}disabled{% endif %}>Process</button>
+    </form>
+  </details>
+</section>
+
+<div class="counts">
+  <p>
+    {{ total }} cards · confirmed {{ counts.confirmed or 0 }} · review {{ counts.needs_review or 0 }} · unidentified {{ counts.unidentified or 0 }}
+    {% if prices_fetched and not public_preview %} · prices {{ prices_fetched }}{% endif %}
+  </p>
+  <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
+    <input type="hidden" name="ids" value="{{ price_ids }}">
+    <button type="submit">Refresh prices</button>
+  </form>
+  <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
+    <input type="hidden" name="all" value="1">
+    <button type="submit">Refresh all prices</button>
+  </form>
+</div>
+
+<div class="table-wrap inventory">
+  <table>
+    <thead>
+      <tr>
+        <th>Scan</th>
+        <th>ID</th>
+        <th>Name</th>
+        <th>Set</th>
+        <th>Type</th>
+        <th>Rarity</th>
+        <th>Edition</th>
+        <th class="num{% if not public_preview %} currency-table-label{% endif %}">{% if public_preview %}Price{% else %}Price (USD){% endif %}</th>
+        <th class="num">Conf</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+        {% set t = (item.card_type or item.type_text or "")|lower %}
+        {% set kind = "spell" if "spell" in t else "trap" if "trap" in t else "monster" if t else "" %}
+        <tr data-href="{{ url_for('detail', inventory_id=item.id) }}">
+          <td>
+            <a href="{{ url_for('detail', inventory_id=item.id) }}">
+              {% if item.thumb_path %}
+                <img class="thumb" src="{{ url_for('media_thumb', name=item.thumb_path|fname) }}" alt="Scan of {{ item.card_name or item.card_uid }}">
+              {% else %}
+                —
+              {% endif %}
+            </a>
+          </td>
+          <td class="card-id">
+            <a href="{{ url_for('detail', inventory_id=item.id) }}" aria-label="{{ item.card_uid }}">
+              <span class="id-number">{{ item.card_uid|replace('CARD-', '') }}</span>
+            </a>
+          </td>
+          <td class="name"><span class="name-clamp">{{ item.card_name or item.ocr_name or "—" }}</span></td>
+          <td>{{ item.set_code or item.ocr_set_code or "—" }}</td>
+          <td>
+            {% if item.card_type or item.type_text %}
+              <span class="kind {{ kind }}">{{ item.card_type or item.type_text }}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>{{ item.rarity or item.ocr_rarity or "—" }}</td>
+          <td>{{ item.edition }}</td>
+          {% if public_preview %}
+          <td class="num table-price">Private</td>
+          {% else %}
+          <td class="num currency-value table-price"
+              data-usd="{{ item.prices.estimate.usd|money if item.prices.estimate else '—' }}"
+              data-eur="{{ item.prices.estimate.eur|money if item.prices.estimate else '—' }}"
+              data-try="{{ item.prices.estimate.try|money if item.prices.estimate else '—' }}">{{ item.prices.estimate.usd|money if item.prices.estimate else "—" }}</td>
+          {% endif %}
+          <td class="num">{{ "%.2f"|format(item.identification_confidence) if item.identification_confidence is not none else "—" }}</td>
+          <td><span class="tag {{ item.review_status }}">{{ item.review_status }}</span></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="10">No cards yet. Open Process a scan and run a PDF page to start.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if pages > 1 %}
+  <nav class="pager" aria-label="Pagination">
+    {% if page > 1 %}
+      <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page-1) }}">Previous</a>
+    {% endif %}
+    <span>Page {{ page }} / {{ pages }}</span>
+    {% if page < pages %}
+      <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page+1) }}">Next</a>
+    {% endif %}
+  </nav>
+{% endif %}
+{% endblock %}

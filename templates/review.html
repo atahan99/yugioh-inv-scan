@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Review{% endblock %}
+{% block body %}
+<h1>Review</h1>
+<p class="lede">{{ items|length }} cards need a decision. Press A to accept the first card.</p>
+{% for item in items %}
+  <article class="review-card" id="review-{{ item.id }}" data-id="{{ item.id }}">
+    <p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} p{{ item.source_page }}</p>
+    <div class="pair">
+      <figure>
+        <img src="{{ url_for('media_card', name=item.image_path|fname) }}" alt="Scanned card {{ item.card_uid }}">
+        <figcaption>Your scan</figcaption>
+      </figure>
+      <figure>
+        {% if item.local_image_path %}
+          <img src="{{ url_for('media_ref', name=item.local_image_path|fname) }}" alt="Official art for {{ item.card_name or 'proposed match' }}">
+        {% else %}
+          <div class="empty">No official art yet</div>
+        {% endif %}
+        <figcaption>Database</figcaption>
+      </figure>
+    </div>
+    <div class="actions">
+      <form method="post" action="{{ url_for('accept_card', inventory_id=item.id) }}">
+        <button type="submit" class="primary" data-accept>Accept</button>
+      </form>
+      <form method="post" action="{{ url_for('mark_unidentified', inventory_id=item.id) }}">
+        <button type="submit">Mark unidentified</button>
+      </form>
+    </div>
+    <div class="compare">
+      <section>
+        <h2>OCR</h2>
+        <dl>
+          <dt>Name</dt><dd>{{ item.ocr_name or "—" }}</dd>
+          <dt>Set</dt><dd>{{ item.ocr_set_code or "—" }}</dd>
+          <dt>Passcode</dt><dd>{{ item.ocr_passcode or "—" }}</dd>
+          <dt>Rarity</dt><dd>{{ item.rarity_text or "—" }}</dd>
+          <dt>Edition</dt><dd>{{ item.edition_text or item.edition }}</dd>
+          <dt>ATK/DEF</dt><dd>{{ item.ocr_atk or "—" }}/{{ item.ocr_def or "—" }}</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>Proposed match · {{ "%.2f"|format(item.identification_confidence or 0) }}</h2>
+        <dl>
+          <dt>Name</dt><dd>{{ item.card_name or "—" }}</dd>
+          <dt>Set</dt><dd>{{ item.set_code or "—" }} {{ item.set_name or "" }}</dd>
+          <dt>Passcode</dt><dd>{{ item.card_passcode or "—" }}</dd>
+          <dt>Rarity</dt><dd>{{ item.rarity or "—" }}</dd>
+          <dt>Type</dt><dd>{{ item.card_type or "—" }} / {{ item.card_attribute or "—" }}</dd>
+          <dt>ATK/DEF</dt><dd>{{ item.card_atk if item.card_atk is not none else "—" }}/{{ item.card_def if item.card_def is not none else "—" }}</dd>
+        </dl>
+        {% if item.card_description %}<p class="desc">{{ item.card_description }}</p>{% endif %}
+      </section>
+    </div>
+    <div class="actions">
+      <form method="post" action="{{ url_for('update_fields', inventory_id=item.id) }}" class="inline">
+        <label>Edition
+          <select name="edition">
+            {% for ed in ['unknown', '1st Edition', 'Limited Edition', 'Unlimited'] %}
+              <option value="{{ ed }}" {% if item.edition == ed %}selected{% endif %}>{{ ed }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Condition
+          <select name="condition">
+            {% for c in ['Unknown', 'NM', 'LP', 'MP', 'HP', 'DMG'] %}
+              <option value="{{ c }}" {% if item.condition == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Save</button>
+      </form>
+    </div>
+    <form class="assign" method="post" action="{{ url_for('assign_card', inventory_id=item.id) }}">
+      <label>Search / change card
+        <input type="search" class="card-search" data-results="results-{{ item.id }}" placeholder="Name or set code" aria-label="Search reference cards">
+      </label>
+      <select name="printing_id" id="results-{{ item.id }}" size="4" required></select>
+      <button type="submit">Assign</button>
+    </form>
+  </article>
+{% else %}
+  <p class="lede">Nothing to review. Open Collection and process a scan, or every match is already confirmed.</p>
+{% endfor %}
+{% endblock %}
