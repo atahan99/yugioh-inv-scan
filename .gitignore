@@ -1,0 +1,32 @@
+# Private source scans and other card documents
+yugioh scans/
+*.pdf
+
+# Generated collection data
+data/
+work/
+exports/
+reference/yugioh_cards.json
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configuration and logs
+.env
+.env.*
+!.env.example
+*.log
+
+# Editor, OS, and local design-tool files
+.DS_Store
+.idea/
+.vscode/
+.impeccable/

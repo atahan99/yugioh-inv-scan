@@ -1,0 +1,6 @@
+PyMuPDF
+opencv-python-headless
+requests
+Flask
+pyobjc-framework-Vision
+pyobjc-framework-Quartz
