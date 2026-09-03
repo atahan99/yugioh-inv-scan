@@ -7,10 +7,11 @@ from pipeline import parse_ocr_fields, parse_olmocr_response, parse_vision_lines
 
 
 def test_vision_lines_extract_fields():
+    # Vision origin is bottom-left: card top has HIGH y. Set sits mid-right under art.
     lines = [
         {"text": "DARK MAGICIAN", "bbox": {"x": 0.1, "y": 0.88, "w": 0.8, "h": 0.08}},
-        {"text": "SDY-006", "bbox": {"x": 0.05, "y": 0.04, "w": 0.2, "h": 0.04}},
-        {"text": "46986414", "bbox": {"x": 0.35, "y": 0.03, "w": 0.2, "h": 0.03}},
+        {"text": "SDY-006", "bbox": {"x": 0.55, "y": 0.42, "w": 0.2, "h": 0.04}},
+        {"text": "46986414", "bbox": {"x": 0.05, "y": 0.04, "w": 0.2, "h": 0.03}},
         {"text": "1st Edition", "bbox": {"x": 0.05, "y": 0.12, "w": 0.3, "h": 0.04}},
         {"text": "Ultra Rare", "bbox": {"x": 0.6, "y": 0.12, "w": 0.3, "h": 0.04}},
         {"text": "ATK/2500 DEF/2100", "bbox": {"x": 0.4, "y": 0.08, "w": 0.5, "h": 0.04}},
@@ -22,6 +23,63 @@ def test_vision_lines_extract_fields():
     assert fields["edition_text"] == "1st Edition"
     assert fields["atk"] == 2500
     assert fields["def"] == 2100
+
+
+def test_vision_lines_realistic_mst():
+    lines = [
+        {"text": "MYSTICAL SPACE TYPHOON", "bbox": {"x": 0.08, "y": 0.88, "w": 0.84, "h": 0.08}},
+        {"text": "SDMA-EN020", "bbox": {"x": 0.55, "y": 0.44, "w": 0.28, "h": 0.04}},
+        {"text": "05318639", "bbox": {"x": 0.05, "y": 0.05, "w": 0.18, "h": 0.03}},
+    ]
+    fields = parse_vision_lines(lines)
+    assert "mystical space typhoon" in (fields["name"] or "").lower()
+    assert fields["set_code"] == "SDMA-EN020"
+    assert fields["passcode"] == "05318639"
+
+
+def test_suffix_not_passcode():
+    from_en = parse_ocr_fields("Some Card", {"passcode": "EN027"})
+    assert from_en["passcode"] == ""
+    from_fn = parse_ocr_fields("Some Card", {"passcode": "FN020"})
+    assert from_fn["passcode"] == ""
+    lines = [
+        {"text": "SOME CARD", "bbox": {"x": 0.1, "y": 0.88, "w": 0.7, "h": 0.08}},
+        {"text": "EN027", "bbox": {"x": 0.62, "y": 0.42, "w": 0.15, "h": 0.04}},
+        {"text": "FN020", "bbox": {"x": 0.08, "y": 0.20, "w": 0.14, "h": 0.04}},
+    ]
+    fields = parse_vision_lines(lines)
+    assert fields["passcode"] == ""
+    assert fields["passcode"] not in ("EN027", "FN020")
+
+
+def test_split_set_tokens_join():
+    # image-top y 0.48–0.72, x>0.40 → Vision y = 1 - image-top ≈ 0.28–0.52
+    lines = [
+        {"text": "THE WARRIOR RETURNING ALIVE", "bbox": {"x": 0.08, "y": 0.88, "w": 0.84, "h": 0.08}},
+        {"text": "YS11", "bbox": {"x": 0.55, "y": 0.42, "w": 0.12, "h": 0.04}},
+        {"text": "EN027", "bbox": {"x": 0.70, "y": 0.41, "w": 0.14, "h": 0.04}},
+        {"text": "95281259", "bbox": {"x": 0.05, "y": 0.04, "w": 0.18, "h": 0.03}},
+    ]
+    fields = parse_vision_lines(lines)
+    assert fields["set_code"] == "YS11-EN027"
+    assert fields["passcode"] != "EN027"
+
+
+def test_olmocr_junk_passcode_dropped():
+    raw = '{"name":"The Warrior Returning Alive","set_code":"YS11-EN027","passcode":"EN027","raw_text":"Warrior"}'
+    fields = parse_olmocr_response(raw)
+    assert fields["passcode"] == ""
+    via_fields = parse_ocr_fields("", {"name": "X", "passcode": "EN027"})
+    assert via_fields["passcode"] == ""
+
+
+def test_spell_card_not_rarity():
+    fields = parse_ocr_fields(
+        "Mystical Space Typhoon\n[SPELL CARD]",
+        {"rarity_text": "[SPELL CARD]"},
+    )
+    assert fields["rarity_text"] != "[SPELL CARD]"
+    assert "[" not in (fields["rarity_text"] or "")
 
 
 def test_olmocr_strict_json():
@@ -53,6 +111,16 @@ def test_olmocr_garbage():
     assert fields["status"] == "invalid_json"
 
 
+def test_bracket_type_is_not_name():
+    fields = parse_ocr_fields(
+        "Roll Out!\n[TRAP CARD]\nSD10-EN037\n91597389",
+        {"name": "[TRAP CARD]"},
+    )
+    assert fields["name"] == "Roll Out!"
+    assert fields["set_code"] == "SD10-EN037"
+    assert fields["passcode"] == "91597389"
+
+
 def test_parse_ocr_fields_from_blob():
     fields = parse_ocr_fields("Summoned Skull\nMRL-010\n70781052\nLimited Edition\nATK/2500 DEF/1200")
     assert fields["set_code"] == "MRL-010"
@@ -62,9 +130,15 @@ def test_parse_ocr_fields_from_blob():
 
 if __name__ == "__main__":
     test_vision_lines_extract_fields()
+    test_vision_lines_realistic_mst()
+    test_suffix_not_passcode()
+    test_split_set_tokens_join()
+    test_olmocr_junk_passcode_dropped()
+    test_spell_card_not_rarity()
     test_olmocr_strict_json()
     test_olmocr_fenced_json()
     test_olmocr_natural_text_wrapper()
     test_olmocr_garbage()
     test_parse_ocr_fields_from_blob()
+    test_bracket_type_is_not_name()
     print("test_ocr_parse ok")

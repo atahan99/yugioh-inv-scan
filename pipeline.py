@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -26,9 +27,12 @@ from db import (
 from reference import (
     OLMOCR_IF_BELOW,
     Catalog,
+    condition_from_text,
     download_card_image,
     edition_from_text,
     match_card,
+    normalize_passcode,
+    normalize_set_code,
     snapshot_printing_price,
 )
 
@@ -48,8 +52,13 @@ OCR_MAX_DIM = 1288
 LM_STUDIO_URL = os.environ.get("LM_STUDIO_URL", "http://127.0.0.1:1234/v1")
 LM_STUDIO_MODEL = os.environ.get("LM_STUDIO_MODEL", "allenai/olmocr-2-7b")
 
-SET_CODE_RE = re.compile(r"\b[A-Z]{2,5}-[A-Z]{0,3}\d{1,4}\b", re.I)
+SET_CODE_RE = re.compile(r"\b[A-Z0-9]{2,5}-[A-Z]{0,3}\d{1,4}\b", re.I)
+SET_PREFIX_RE = re.compile(r"^[A-Z0-9]{2,5}$", re.I)
+SET_SUFFIX_RE = re.compile(r"^[A-Z]{0,3}\d{1,4}$", re.I)
 PASSCODE_RE = re.compile(r"\b\d{8}\b")
+# ponytail: fixed bands; contour the text box if foil/odd crops miss often.
+PASSCODE_BAND = (0.00, 0.86, 0.50, 1.00)
+SET_BAND = (0.55, 0.68, 1.00, 0.77)
 ATKDEF_RE = re.compile(r"ATK\s*/?\s*(\d{1,5}).{0,12}DEF\s*/?\s*(\d{1,5})", re.I)
 RARITIES = (
     "secret rare",
@@ -78,7 +87,9 @@ OCR_PROMPT = """This is one Yu-Gi-Oh trading card. Extract printed fields as JSO
   "description": "",
   "raw_text": ""
 }
-set_code is the printed collector number (prefix-number). passcode is exactly 8 digits. edition_text is 1st Edition, Limited Edition, Unlimited, or empty.
+set_code is the collector number under the artwork on the right (e.g. SDMA-EN020).
+passcode is the 8-digit number at the bottom-left corner, never a set-code suffix like EN020 or EN027.
+edition_text is 1st Edition, Limited Edition, Unlimited, or empty.
 Never guess a set_code or passcode. Use empty string or null when unreadable."""
 
 
@@ -290,6 +301,10 @@ def _junk_name(line):
         return True
     if re.fullmatch(r"[\d©®\s]+", line):
         return True
+    if re.match(r"^\[.*\]$", line.strip()):
+        return True
+    if re.search(r"\b(spell|trap)\s+card\b", low):
+        return True
     return False
 
 
@@ -323,22 +338,44 @@ def _clean_json_text(text):
     return text[start : end + 1]
 
 
+def _join_set_tokens(texts):
+    cleaned = [re.sub(r"[^A-Z0-9-]", "", (t or "").upper()) for t in texts if t]
+    blob = " ".join(cleaned)
+    found = SET_CODE_RE.findall(blob)
+    if found:
+        return found[0].upper()
+    for i, prefix in enumerate(cleaned):
+        if not SET_PREFIX_RE.fullmatch(prefix):
+            continue
+        for suffix in cleaned[i + 1 :]:
+            if SET_SUFFIX_RE.fullmatch(suffix):
+                joined = f"{prefix}-{suffix}"
+                if SET_CODE_RE.search(joined):
+                    return joined
+    return ""
+
+
 def parse_ocr_fields(raw_text, extra=None):
     fields = empty_ocr()
     if extra:
         for key in fields:
             if extra.get(key) not in (None, ""):
                 fields[key] = extra[key]
+    fields["passcode"] = normalize_passcode(fields.get("passcode"))
+    if fields.get("rarity_text") and re.match(r"^\[.*\]$", str(fields["rarity_text"]).strip()):
+        fields["rarity_text"] = ""
     blob = raw_text or fields.get("raw_text") or ""
     fields["raw_text"] = blob
     if not fields["set_code"]:
         found = SET_CODE_RE.findall(blob)
         if found:
             fields["set_code"] = found[0].upper()
+        else:
+            fields["set_code"] = _join_set_tokens(blob.split())
     if not fields["passcode"]:
         found = PASSCODE_RE.findall(blob)
         if found:
-            fields["passcode"] = found[0]
+            fields["passcode"] = normalize_passcode(found[0])
     if not fields["edition_text"]:
         fields["edition_text"] = edition_from_text(blob)
         if fields["edition_text"] == "unknown":
@@ -389,6 +426,26 @@ def parse_vision_lines(lines):
     top_lines = [t for y, _x, t in ordered if y < 0.22 and t]
     if top_lines:
         extra["name"] = max(top_lines, key=len)
+    set_band = [t for y, x, t in ordered if 0.55 <= y <= 0.80 and x > 0.45 and t]
+    set_code = _join_set_tokens(set_band)
+    if not set_code:
+        bottom_left = [t for y, x, t in ordered if y > 0.85 and x < 0.50 and t]
+        set_code = _join_set_tokens(bottom_left)
+    if set_code:
+        extra["set_code"] = set_code
+    for y, x, t in ordered:
+        if y <= 0.85 or x >= 0.50 or not t:
+            continue
+        if re.search(r"ATK|DEF", t, re.I):
+            continue
+        found = PASSCODE_RE.findall(t)
+        if found:
+            extra["passcode"] = found[0]
+            break
+        padded = normalize_passcode(t)
+        if padded:
+            extra["passcode"] = padded
+            break
     return parse_ocr_fields(raw, extra)
 
 
@@ -486,6 +543,87 @@ def olmocr_ocr(image_path):
     return r.json()["choices"][0]["message"]["content"]
 
 
+def _enhance_crop(bgr):
+    h, w = bgr.shape[:2]
+    up = cv2.resize(bgr, (w * 3, h * 3), interpolation=cv2.INTER_CUBIC)
+    lab = cv2.cvtColor(up, cv2.COLOR_BGR2LAB)
+    light, a, b = cv2.split(lab)
+    light = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(light)
+    return cv2.cvtColor(cv2.merge((light, a, b)), cv2.COLOR_LAB2BGR)
+
+
+def _region_crop(image_path, band):
+    im = cv2.imread(str(image_path))
+    if im is None:
+        return None
+    h, w = im.shape[:2]
+    x0, y0, x1, y1 = band
+    crop = im[int(h * y0) : int(h * y1), int(w * x0) : int(w * x1)]
+    if crop.size == 0:
+        return None
+    return _enhance_crop(crop)
+
+
+def _write_temp_png(bgr):
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    dest = Path(path)
+    cv2.imwrite(str(dest), bgr)
+    return dest
+
+
+def _vision_on_array(bgr):
+    dest = _write_temp_png(bgr)
+    try:
+        return vision_ocr(dest) or []
+    finally:
+        dest.unlink(missing_ok=True)
+
+
+def _ocr_slice(image_path, band, kind, allow_olm=True):
+    crop = _region_crop(image_path, band)
+    if crop is None:
+        return {}
+    slines = _vision_on_array(crop)
+    blob = "\n".join(item.get("text") or "" for item in slines)
+    extra = {}
+    if kind == "passcode":
+        extra["passcode"] = ""
+        for item in slines:
+            t = item.get("text") or ""
+            if re.search(r"ATK|DEF", t, re.I):
+                continue
+            extra["passcode"] = normalize_passcode(t)
+            if extra["passcode"]:
+                break
+        if not extra["passcode"]:
+            found = [n for n in PASSCODE_RE.findall(blob) if n]
+            extra["passcode"] = normalize_passcode(found[0] if found else "")
+    else:
+        extra["set_code"] = _join_set_tokens(item.get("text") or "" for item in slines)
+        if not extra["set_code"]:
+            found = SET_CODE_RE.findall(blob)
+            extra["set_code"] = found[0].upper() if found else ""
+    got = extra.get("passcode") if kind == "passcode" else extra.get("set_code")
+    if got or not allow_olm:
+        return extra
+    dest = _write_temp_png(crop)
+    try:
+        fields = parse_olmocr_response(olmocr_ocr(dest))
+    except Exception as exc:
+        log.warning("slice olmocr %s failed: %s", kind, exc)
+        return extra
+    finally:
+        dest.unlink(missing_ok=True)
+    if kind == "passcode":
+        extra["passcode"] = normalize_passcode(fields.get("passcode") or fields.get("raw_text"))
+    else:
+        extra["set_code"] = normalize_set_code(fields.get("set_code") or "") or _join_set_tokens(
+            (fields.get("raw_text") or "").split()
+        )
+    return extra
+
+
 def ocr_card_image(image_path):
     lines = vision_ocr(image_path)
     if lines is None:
@@ -495,9 +633,23 @@ def ocr_card_image(image_path):
         fields["raw_response"] = json.dumps({"engine": "vision", "error": "unavailable"})
         return fields
     fields = parse_vision_lines(lines)
-    fields["engine"] = "vision"
+    targeted = False
+    set_slice = _ocr_slice(
+        image_path, SET_BAND, "set",
+        allow_olm=not normalize_set_code(fields.get("set_code") or ""),
+    )
+    if set_slice.get("set_code"):
+        fields["set_code"] = set_slice["set_code"]
+        targeted = True
+    if not normalize_passcode(fields.get("passcode")):
+        pass_slice = _ocr_slice(image_path, PASSCODE_BAND, "passcode")
+        if pass_slice.get("passcode"):
+            fields["passcode"] = pass_slice["passcode"]
+        targeted = True
+    fields["passcode"] = normalize_passcode(fields.get("passcode"))
+    fields["engine"] = "vision-targeted" if targeted else "vision"
     fields["status"] = "ok"
-    fields["raw_response"] = json.dumps({"engine": "vision", "lines": lines}, ensure_ascii=False)
+    fields["raw_response"] = json.dumps({"engine": fields["engine"], "lines": lines}, ensure_ascii=False)
     return fields
 
 
@@ -753,6 +905,193 @@ def _download_image_locked(conn, card_id):
     with WRITE_LOCK:
         download_card_image(conn, card_id)
         conn.commit()
+
+
+def _ocr_as_fields(ocr):
+    if not ocr:
+        return {}
+    return {
+        "name": ocr["name"],
+        "set_code": ocr["set_code"],
+        "passcode": ocr["passcode"],
+        "edition_text": ocr["edition_text"],
+        "rarity_text": ocr["rarity_text"],
+        "type_text": ocr["type_text"],
+        "attribute": ocr["attribute"],
+        "atk": ocr["atk"],
+        "def": ocr["def_stat"],
+        "description": ocr["description"],
+        "raw_text": ocr["raw_text"],
+        "raw_response": ocr["raw_response"],
+        "engine": ocr["engine"],
+        "status": ocr["status"],
+    }
+
+
+def _gap_ids(conn):
+    ids = [
+        row["id"]
+        for row in conn.execute(
+            """SELECT i.id
+               FROM inventory i
+               LEFT JOIN ocr_results o ON o.inventory_id = i.id
+               LEFT JOIN printings_reference pr ON pr.id = i.printing_reference_id
+               WHERE i.printing_reference_id IS NULL
+                  OR COALESCE(pr.set_code, o.set_code, '') = ''
+                  OR COALESCE(pr.rarity, o.rarity_text, '') = ''"""
+        )
+    ]
+    for row in conn.execute(
+        """SELECT i.id, o.passcode
+           FROM inventory i
+           LEFT JOIN ocr_results o ON o.inventory_id = i.id"""
+    ):
+        if not normalize_passcode(row["passcode"]):
+            ids.append(row["id"])
+    return list(dict.fromkeys(ids))
+
+
+def _gap_counts(conn):
+    row = conn.execute(
+        """SELECT
+               SUM(i.printing_reference_id IS NULL) AS no_printing,
+               SUM(COALESCE(pr.set_code, o.set_code, '') = '') AS no_set,
+               SUM(COALESCE(pr.rarity, o.rarity_text, '') = '') AS no_rarity
+           FROM inventory i
+           LEFT JOIN ocr_results o ON o.inventory_id = i.id
+           LEFT JOIN printings_reference pr ON pr.id = i.printing_reference_id"""
+    ).fetchone()
+    return {key: row[key] or 0 for key in row.keys()}
+
+
+def _maybe_set_condition(conn, inventory_id, current, *texts):
+    if current and current != "Unknown":
+        return False
+    cond = condition_from_text(*texts)
+    if not cond:
+        return False
+    conn.execute("UPDATE inventory SET condition = ? WHERE id = ?", (cond, inventory_id))
+    return True
+
+
+def fill_gaps(conn, status=None, rescan=False):
+    catalog = Catalog(conn)
+    rematched = 0
+    conditions = 0
+    rows = conn.execute("SELECT id, condition FROM inventory").fetchall()
+    with WRITE_LOCK:
+        if rescan:
+            conn.execute("UPDATE inventory SET identification_confidence = 0")
+            conn.commit()
+            log.info("fill-gaps rescan %s cards", len(rows))
+        if not rescan:
+            for row in rows:
+                ocr = conn.execute(
+                    "SELECT * FROM ocr_results WHERE inventory_id = ?", (row["id"],)
+                ).fetchone()
+                fields = _ocr_as_fields(ocr)
+                if fields:
+                    apply_match(conn, row["id"], match_card(fields, catalog))
+                    rematched += 1
+                if fields and _maybe_set_condition(
+                    conn, row["id"], row["condition"],
+                    fields.get("edition_text"), fields.get("raw_text"), fields.get("raw_response"),
+                ):
+                    conditions += 1
+        conn.commit()
+    log.info("fill-gaps rematch %s conditions %s", rematched, conditions)
+
+    gap_ids = [row["id"] for row in conn.execute("SELECT id FROM inventory")] if rescan else _gap_ids(conn)
+    need = [
+        conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone()
+        for inventory_id in gap_ids
+    ]
+    if status is not None:
+        status["message"] = f"OCR/match {len(need)} gap cards"
+
+    ocr_results = {}
+    need_olm = []
+    need_vision = []
+    for row in need:
+        ocr = conn.execute("SELECT * FROM ocr_results WHERE inventory_id = ?", (row["id"],)).fetchone()
+        junk_pass = not normalize_passcode(ocr["passcode"] if ocr else "")
+        if rescan:
+            need_vision.append(row)
+            continue
+        if ocr and ocr["engine"] == "olmocr" and not junk_pass:
+            continue
+        if junk_pass or not ocr:
+            need_vision.append(row)
+        elif ocr["engine"] in ("vision", "vision-targeted"):
+            need_olm.append((row, _ocr_as_fields(ocr)))
+        else:
+            need_vision.append(row)
+    # ponytail: Vision/pyobjc deadlocks off the main thread in this runtime
+    if need_vision:
+        log.info("fill-gaps vision %s cards", len(need_vision))
+        for i, row in enumerate(need_vision, 1):
+            inventory_id, fields, match = _ocr_and_match_row(row, catalog)
+            ocr_results[inventory_id] = (fields, match)
+            if i % 25 == 0 or i == len(need_vision):
+                log.info("fill-gaps vision %s/%s", i, len(need_vision))
+
+    with WRITE_LOCK:
+        for inventory_id, (fields, match) in ocr_results.items():
+            if not normalize_set_code(fields.get("set_code") or ""):
+                match["printing_reference_id"] = None
+            upsert_ocr(conn, inventory_id, fields)
+            apply_match(conn, inventory_id, match)
+            if not rescan:
+                row = conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone()
+                need_olm.append((row, fields))
+        conn.commit()
+
+    if status is not None:
+        status["message"] = f"olmOCR on {len(need_olm)} gap cards"
+
+    olm_ok = 0
+    if need_olm:
+        log.info("fill-gaps olmocr %s cards via %s %s", len(need_olm), LM_STUDIO_URL, LM_STUDIO_MODEL)
+        with ThreadPoolExecutor(max_workers=OLMOCR_WORKERS) as pool:
+            futs = [pool.submit(_olmocr_and_match, row, catalog, fields) for row, fields in need_olm]
+            pending = []
+            done = 0
+            for fut in as_completed(futs):
+                pending.append(fut.result())
+                done += 1
+                if len(pending) < 10 and done < len(need_olm):
+                    continue
+                with WRITE_LOCK:
+                    for inventory_id, fields, match in pending:
+                        if not normalize_set_code(fields.get("set_code") or ""):
+                            match["printing_reference_id"] = None
+                        upsert_ocr(conn, inventory_id, fields)
+                        apply_match(conn, inventory_id, match)
+                        current = conn.execute(
+                            "SELECT condition FROM inventory WHERE id = ?", (inventory_id,)
+                        ).fetchone()
+                        if _maybe_set_condition(
+                            conn, inventory_id, current["condition"] if current else None,
+                            fields.get("edition_text"), fields.get("raw_text"), fields.get("raw_response"),
+                        ):
+                            conditions += 1
+                    conn.commit()
+                olm_ok += len(pending)
+                pending = []
+                log.info("fill-gaps olmocr %s/%s", done, len(need_olm))
+
+    leftover = _gap_counts(conn)
+    total = conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
+    log.info("fill-gaps leftover %s", leftover)
+
+    return {
+        "total": total,
+        "rematched": rematched,
+        "ocr": len(ocr_results),
+        "olmocr": olm_ok,
+        "conditions": conditions,
+        "leftover": leftover,
+    }
 
 
 def list_scan_pdfs():

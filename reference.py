@@ -225,9 +225,27 @@ def normalize_passcode(text):
     if text is None:
         return ""
     digits = re.sub(r"\D", "", str(text))
-    if len(digits) == 8:
-        return digits
+    if len(digits) in (7, 8):
+        return digits.zfill(8)
     return ""
+
+
+def _nearby_passcode(passcode, catalog):
+    if not passcode:
+        return ""
+    if passcode in catalog.by_passcode:
+        return passcode
+    hits = []
+    for i, ch in enumerate(passcode):
+        for d in "0123456789":
+            if d == ch:
+                continue
+            cand = passcode[:i] + d + passcode[i + 1:]
+            if cand in catalog.by_passcode:
+                hits.append(cand)
+                if len(hits) > 1:
+                    return ""
+    return hits[0] if len(hits) == 1 else ""
 
 
 def edition_from_text(*parts):
@@ -239,6 +257,23 @@ def edition_from_text(*parts):
     if "unlimited" in blob:
         return "Unlimited"
     return "unknown"
+
+
+def condition_from_text(*parts):
+    blob = " ".join(p for p in parts if p).lower()
+    if not blob:
+        return None
+    if "near mint" in blob or re.search(r"\bnm\b", blob):
+        return "NM"
+    if "lightly played" in blob or re.search(r"\blp\b", blob):
+        return "LP"
+    if "moderately played" in blob or re.search(r"\bmp\b", blob):
+        return "MP"
+    if "heavily played" in blob or re.search(r"\bhp\b", blob):
+        return "HP"
+    if "damaged" in blob or re.search(r"\bdmg\b", blob):
+        return "DMG"
+    return None
 
 
 def review_status_for(confidence):
@@ -253,25 +288,32 @@ class Catalog:
     def __init__(self, conn):
         self.by_set_code = {}
         self.by_passcode = {}
+        self.by_name = {}
         self.names = []
         self.cards = {}
+        seen_names = set()
         for row in conn.execute("SELECT * FROM cards_reference"):
             self.cards[row["id"]] = row
             if row["passcode"]:
-                self.by_passcode.setdefault(str(row["passcode"]), row["id"])
+                self.by_passcode.setdefault(str(row["passcode"]).zfill(8), row["id"])
         for row in conn.execute("SELECT * FROM printings_reference"):
             key = normalize_set_code(row["set_code"])
             if key:
                 self.by_set_code.setdefault(key, (row["id"], row["card_id"]))
             name = self.cards.get(row["card_id"])
-            if name:
-                self.names.append((name["name"], row["card_id"], row["id"]))
+            if not name or row["card_id"] in seen_names:
+                continue
+            seen_names.add(row["card_id"])
+            self.names.append((name["name"], row["card_id"], row["id"]))
+            self.by_name.setdefault(normalize_name(name["name"]), (row["card_id"], row["id"], name["name"]))
 
 
 def match_card(ocr, catalog):
     set_code = normalize_set_code(ocr.get("set_code") or "")
-    passcode = normalize_passcode(ocr.get("passcode") or "")
+    passcode = _nearby_passcode(normalize_passcode(ocr.get("passcode") or ""), catalog)
     name = ocr.get("name") or ""
+    if re.match(r"^\[.*\]$", name.strip()):
+        name = ""
     name_key = normalize_name(name)
 
     printing_from_set = catalog.by_set_code.get(set_code) if set_code else None
@@ -280,16 +322,23 @@ def match_card(ocr, catalog):
     name_hit = None
     name_score = 0.0
     if name_key and len(name_key) >= 3:
-        best = 0.0
-        best_row = None
-        for ref_name, card_id, printing_id in catalog.names:
-            score = SequenceMatcher(None, name_key, normalize_name(ref_name)).ratio()
-            if score > best:
-                best = score
-                best_row = (card_id, printing_id, ref_name)
-        if best >= 0.86:
-            name_hit = best_row
-            name_score = best
+        exact = catalog.by_name.get(name_key)
+        if exact:
+            name_hit = exact
+            name_score = 1.0
+        else:
+            best = 0.0
+            best_row = None
+            for ref_name, card_id, printing_id in catalog.names:
+                score = SequenceMatcher(None, name_key, normalize_name(ref_name)).ratio()
+                if score > best:
+                    best = score
+                    best_row = (card_id, printing_id, ref_name)
+                    if best == 1.0:
+                        break
+            if best >= 0.86:
+                name_hit = best_row
+                name_score = best
 
     card_id = None
     printing_id = None
@@ -303,7 +352,11 @@ def match_card(ocr, catalog):
         confidence = 0.95
     elif printing_from_set and name_hit and printing_from_set[1] != name_hit[0]:
         card_id, printing_id, _ = name_hit
-        confidence = 0.80
+        confidence = 0.95
+    elif printing_from_set and card_from_pass and printing_from_set[1] != card_from_pass:
+        card_id = card_from_pass
+        printing_id = None
+        confidence = 0.96
     elif printing_from_set:
         printing_id, card_id = printing_from_set
         confidence = 0.97
@@ -316,17 +369,12 @@ def match_card(ocr, catalog):
         confidence = 0.80
     elif card_from_pass:
         card_id = card_from_pass
-        confidence = 0.90 if name_key else 0.96
+        confidence = 0.96
         if printing_from_set and printing_from_set[1] == card_id:
             printing_id = printing_from_set[0]
-        if name_key:
-            confidence = 0.80
-    elif name_hit and name_score >= 0.95:
-        card_id, printing_id, _ = name_hit
-        confidence = 0.80
     elif name_hit:
         card_id, printing_id, _ = name_hit
-        confidence = min(0.69, name_score)
+        confidence = 0.95 if name_score >= 0.86 else min(0.69, name_score)
 
     edition = edition_from_text(ocr.get("edition_text"), ocr.get("raw_text"))
     return {
