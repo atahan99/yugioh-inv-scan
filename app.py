@@ -54,9 +54,44 @@ def is_public_preview():
     return request.args.get("public") == "1" or request.cookies.get("hide_prices") == "1"
 
 
+_COLLECTION_KEYS = ("q", "review", "edition", "source", "rarity", "type", "sort", "page", "view")
+
+
+def is_collection_grid():
+    return request.args.get("view") == "grid"
+
+
+def collection_link_args():
+    args = {}
+    for key in _COLLECTION_KEYS:
+        val = (request.args.get(key) or "").strip()
+        if not val:
+            continue
+        if key == "sort" and val == "id":
+            continue
+        if key == "page" and val == "1":
+            continue
+        if key == "view" and val != "grid":
+            continue
+        args[key] = val
+    return args
+
+
+def filters_active(args=None):
+    args = collection_link_args() if args is None else args
+    return bool(set(args) - {"sort", "page", "view"})
+
+
 @app.context_processor
 def inject_public_preview():
-    return {"public_preview": is_public_preview()}
+    args = collection_link_args()
+    return {
+        "public_preview": is_public_preview(),
+        "collection_grid": is_collection_grid(),
+        "collection_args": args,
+        "collection_table_args": {key: val for key, val in args.items() if key != "view"},
+        "filters_active": filters_active(args),
+    }
 
 
 def get_conn():
@@ -303,7 +338,7 @@ def update_fields(inventory_id):
             conn.execute(
                 "UPDATE inventory SET edition = ?, condition = ? WHERE id = ?",
                 (
-                    request.form.get("edition") or "unknown",
+                    request.form.get("edition") or "N/A",
                     request.form.get("condition") or "Unknown",
                     inventory_id,
                 ),
@@ -342,7 +377,7 @@ def assign_card(inventory_id):
                 "printing_reference_id": row["id"],
                 "confidence": 1.0,
                 "review_status": "confirmed",
-                "edition": request.form.get("edition") or "unknown",
+                "edition": request.form.get("edition") or "N/A",
             },
         )
         conn.commit()
@@ -561,6 +596,80 @@ def write_collection_pdf(dest, items, include_prices=True):
     doc.close()
 
 
+def write_collection_grid_pdf(dest, items, cols=7, rows=5):
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    per_page = cols * rows
+    page_w, page_h = 842, 595
+    margin, gap, caption_h = 18, 4, 32
+    total = len(items)
+    page_count = max(math.ceil(total / per_page), 1) if total else 1
+    usable_w = page_w - 2 * margin
+    usable_h = page_h - PDF_BAR_H - margin - 16
+    cell_w = (usable_w - gap * (cols - 1)) / cols
+    cell_h = (usable_h - gap * (rows - 1)) / rows
+    muted = (0.4, 0.45, 0.5)
+    doc = pymupdf.open()
+    for page_i in range(page_count):
+        page = doc.new_page(width=page_w, height=page_h)
+        page.draw_rect(page.rect, color=PDF_CREAM, fill=PDF_CREAM)
+        page.draw_rect(pymupdf.Rect(0, 0, page_w, PDF_BAR_H), color=PDF_SLATE, fill=PDF_SLATE)
+        page.draw_rect(
+            pymupdf.Rect(0, PDF_BAR_H, page_w, PDF_BAR_H + 2),
+            color=PDF_GREEN,
+            fill=PDF_GREEN,
+        )
+        page.insert_text((margin, 22), "Yu-Gi-Oh Inventory", fontsize=12, fontname="helv", color=(0.97, 0.98, 0.99))
+        page.insert_text((margin + 168, 22), f"{total} cards", fontsize=9, fontname="helv", color=(0.72, 0.78, 0.84))
+        start = page_i * per_page
+        for i, item in enumerate(items[start:start + per_page]):
+            r, c = divmod(i, cols)
+            x = margin + c * (cell_w + gap)
+            y = PDF_BAR_H + 8 + r * (cell_h + gap)
+            img_bottom = y + cell_h - caption_h
+            thumb = item.get("thumb_path") or item.get("image_path")
+            if thumb and Path(thumb).exists():
+                try:
+                    page.insert_image(
+                        pymupdf.Rect(x + 2, y + 2, x + cell_w - 2, img_bottom),
+                        filename=str(thumb),
+                        keep_proportion=True,
+                    )
+                except Exception:
+                    pass
+            name = item.get("card_name") or item.get("ocr_name") or "—"
+            uid = item.get("card_uid") or ""
+            edition = item.get("edition") or "N/A"
+            rarity = item.get("rarity") or item.get("ocr_rarity") or "—"
+            card_type = item.get("card_type") or item.get("type_text") or "—"
+            _pdf_textbox(page, (x, img_bottom, x + cell_w, img_bottom + 11), name, fontsize=6, align=1)
+            _pdf_textbox(
+                page,
+                (x, img_bottom + 10, x + cell_w, img_bottom + 21),
+                f"{uid} · {edition}",
+                fontsize=6,
+                align=1,
+                color=muted,
+            )
+            _pdf_textbox(
+                page,
+                (x, img_bottom + 20, x + cell_w, y + cell_h),
+                f"{rarity} · {card_type}",
+                fontsize=6,
+                align=1,
+                color=muted,
+            )
+        page.insert_text(
+            (page_w - margin - 40, page_h - 12),
+            f"{page_i + 1} / {page_count}",
+            fontsize=8,
+            fontname="helv",
+            color=muted,
+        )
+    doc.save(dest)
+    doc.close()
+
+
 @app.route("/export.csv")
 def export_csv():
     items, fx = load_export_items()
@@ -669,6 +778,16 @@ def export_pdf():
     include_prices = request.args.get("prices") != "0"
     dest = EXPORTS_DIR / ("collection.pdf" if include_prices else "collection-no-prices.pdf")
     write_collection_pdf(dest, items, include_prices=include_prices)
+    return send_file(dest, as_attachment=True, download_name=dest.name)
+
+
+@app.route("/export-grid.pdf")
+def export_pdf_grid():
+    items, _fx = load_export_items()
+    grid = request.args.get("grid") or "7x5"
+    cols, rows = (6, 4) if grid == "6x4" else (7, 5)
+    dest = EXPORTS_DIR / f"collection-grid-{cols}x{rows}.pdf"
+    write_collection_grid_pdf(dest, items, cols=cols, rows=rows)
     return send_file(dest, as_attachment=True, download_name=dest.name)
 
 

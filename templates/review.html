@@ -67,7 +67,7 @@
         <div class="inline">
           <label>Edition
             <select name="edition">
-              {% for ed in ['unknown', '1st Edition', 'Limited Edition', 'Unlimited'] %}
+              {% for ed in ['N/A', '1st Edition', 'Limited Edition', 'Unlimited'] %}
                 <option value="{{ ed }}" {% if item.edition == ed %}selected{% endif %}>{{ ed }}</option>
               {% endfor %}
             </select>

@@ -51,6 +51,7 @@
 
 <section class="toolbar">
   <form id="collection-filters" class="filters" method="get" action="{{ url_for('collection') }}">
+    {% if collection_grid %}<input type="hidden" name="view" value="grid">{% endif %}
     <label>
       Search
       <input type="search" name="q" value="{{ q }}" placeholder="Name, set code, passcode">
@@ -68,7 +69,7 @@
       Edition
       <select name="edition">
         <option value="">All</option>
-        {% for ed in ['1st Edition', 'Limited Edition', 'Unlimited', 'unknown'] %}
+        {% for ed in ['1st Edition', 'Limited Edition', 'Unlimited', 'N/A'] %}
           <option value="{{ ed }}" {% if edition == ed %}selected{% endif %}>{{ ed }}</option>
         {% endfor %}
       </select>
@@ -125,6 +126,9 @@
   <div class="toolbar-actions">
     <div class="toolbar-actions-start">
       <button type="submit" form="collection-filters">Apply</button>
+      {% if filters_active %}
+      <a class="clear-filters" href="{{ url_for('collection', **({'view': 'grid'} if collection_grid else {})) }}">Clear filters</a>
+      {% endif %}
       <details class="process-box">
         <summary>Process a scan</summary>
         <form class="process" method="post" action="{{ url_for('start_process') }}">
@@ -161,8 +165,33 @@
   <p>
     {{ total }} cards · confirmed {{ counts.confirmed or 0 }} · review {{ counts.needs_review or 0 }} · unidentified {{ counts.unidentified or 0 }}
   </p>
+  <div class="view-switch" role="group" aria-label="Collection layout">
+    <a href="{{ url_for('collection', **collection_table_args) }}" data-collection-view="table" aria-pressed="{{ 'false' if collection_grid else 'true' }}">Table</a>
+    <a href="{{ url_for('collection', **dict(collection_table_args, view='grid')) }}" data-collection-view="grid" aria-pressed="{{ 'true' if collection_grid else 'false' }}">Grid</a>
+  </div>
 </div>
 
+{% if collection_grid %}
+<div class="card-grid">
+  {% for item in items %}
+    <a class="card-grid-item" href="{{ url_for('detail', inventory_id=item.id, **collection_args) }}">
+      {% if item.image_path %}
+        <img src="{{ url_for('media_card', name=item.image_path|fname) }}" alt="Scan of {{ item.card_name or item.card_uid }}">
+      {% elif item.thumb_path %}
+        <img src="{{ url_for('media_thumb', name=item.thumb_path|fname) }}" alt="Scan of {{ item.card_name or item.card_uid }}">
+      {% endif %}
+      <span class="name-clamp">{{ item.card_name or item.ocr_name or "—" }}</span>
+      <span class="card-grid-meta">{{ item.card_uid }} · {{ item.edition or "N/A" }}</span>
+      <span class="card-grid-meta">{{ item.rarity or item.ocr_rarity or "—" }} · {{ item.card_type or item.type_text or "—" }}</span>
+      {% if item.review_status != "confirmed" %}
+        <span class="tag {{ item.review_status }}">{{ item.review_status }}</span>
+      {% endif %}
+    </a>
+  {% else %}
+    <p class="card-grid-empty">No cards yet. Open Process a scan and run a PDF page to start.</p>
+  {% endfor %}
+</div>
+{% else %}
 <div class="table-wrap inventory">
   <table>
     <thead>
@@ -183,9 +212,9 @@
       {% for item in items %}
         {% set t = (item.card_type or item.type_text or "")|lower %}
         {% set kind = "spell" if "spell" in t else "trap" if "trap" in t else "monster" if t else "" %}
-        <tr data-href="{{ url_for('detail', inventory_id=item.id) }}">
+        <tr data-href="{{ url_for('detail', inventory_id=item.id, **collection_args) }}">
           <td>
-            <a href="{{ url_for('detail', inventory_id=item.id) }}">
+            <a href="{{ url_for('detail', inventory_id=item.id, **collection_args) }}">
               {% if item.thumb_path %}
                 <img class="thumb" src="{{ url_for('media_thumb', name=item.thumb_path|fname) }}" alt="Scan of {{ item.card_name or item.card_uid }}">
               {% else %}
@@ -194,7 +223,7 @@
             </a>
           </td>
           <td class="card-id">
-            <a href="{{ url_for('detail', inventory_id=item.id) }}" aria-label="{{ item.card_uid }}">
+            <a href="{{ url_for('detail', inventory_id=item.id, **collection_args) }}" aria-label="{{ item.card_uid }}">
               <span class="id-number">{{ item.card_uid }}</span>
             </a>
           </td>
@@ -224,11 +253,12 @@
     </tbody>
   </table>
 </div>
+{% endif %}
 
 {% if pages > 1 %}
   <nav class="pager" aria-label="Pagination">
     {% if page > 1 %}
-      <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page-1) }}">Previous</a>
+      <a href="{{ url_for('collection', **dict(collection_args, page=page-1)) }}">Previous</a>
     {% endif %}
     <form class="pager-jump" method="get" action="{{ url_for('collection') }}">
       {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
@@ -239,6 +269,7 @@
       {% if card_type %}<input type="hidden" name="type" value="{{ card_type }}">{% endif %}
       {% if sort and sort != 'id' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
       {% if public_preview %}<input type="hidden" name="public" value="1">{% endif %}
+      {% if collection_grid %}<input type="hidden" name="view" value="grid">{% endif %}
       <label class="pager-jump-label">Page
         <input type="number" name="page" min="1" max="{{ pages }}" step="1" value="{{ page }}" aria-label="Go to page">
       </label>
@@ -246,7 +277,7 @@
       <button type="submit">Go</button>
     </form>
     {% if page < pages %}
-      <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page+1) }}">Next</a>
+      <a href="{{ url_for('collection', **dict(collection_args, page=page+1)) }}">Next</a>
     {% endif %}
   </nav>
 {% endif %}

@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pymupdf
 
-from app import write_collection_pdf
+from app import write_collection_grid_pdf, write_collection_pdf
 
 
 def _item(tmp, **overrides):
@@ -64,7 +64,46 @@ def test_pdf_without_prices():
     assert "Equip only to a Warrior monster." in text
 
 
+def test_pdf_grid_is_7x5_without_prices():
+    tmp = Path(tempfile.mkdtemp())
+    dest = tmp / "grid.pdf"
+    items = [_item(tmp, card_uid=f"{i:04d}", card_name=f"Card {i}") for i in range(1, 37)]
+    write_collection_grid_pdf(dest, items)
+    doc = pymupdf.open(dest)
+    assert len(doc) == 2
+    assert abs(doc[0].rect.width - 842) < 1
+    assert abs(doc[0].rect.height - 595) < 1
+    text = doc[0].get_text()
+    assert "Card 1" in text
+    assert "0001" in text
+    assert "1st Edition" in text
+    assert "Ultra Rare" in text
+    assert "Spell Card" in text
+    assert "Equip only to a Warrior monster." not in text
+    assert "9,999.00" not in text
+    assert "Price" not in text
+    assert "YugiohPart1.pdf" not in text
+    assert doc[0].get_images()
+    assert "Card 36" in doc[1].get_text()
+    doc.close()
+
+
+def test_pdf_grid_6x4():
+    tmp = Path(tempfile.mkdtemp())
+    dest = tmp / "grid.pdf"
+    items = [_item(tmp, card_uid=f"{i:04d}", card_name=f"Card {i}") for i in range(1, 26)]
+    write_collection_grid_pdf(dest, items, cols=6, rows=4)
+    doc = pymupdf.open(dest)
+    assert len(doc) == 2
+    assert "Card 1" in doc[0].get_text()
+    assert "Card 25" in doc[1].get_text()
+    assert "9,999.00" not in doc[0].get_text()
+    doc.close()
+
+
 if __name__ == "__main__":
     test_pdf_includes_image_and_omits_source()
     test_pdf_without_prices()
+    test_pdf_grid_is_7x5_without_prices()
+    test_pdf_grid_6x4()
     print("test_export_pdf ok")

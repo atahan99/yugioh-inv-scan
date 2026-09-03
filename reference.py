@@ -248,15 +248,21 @@ def _nearby_passcode(passcode, catalog):
     return hits[0] if len(hits) == 1 else ""
 
 
+_FIRST_EDITION = re.compile(
+    r"(?:1st|first|1\s*st|[il1]st|[il1]s|[il1]t|st|[il1]|\*|1[\"'°])\s*edition",
+    re.I,
+)
+
+
 def edition_from_text(*parts):
     blob = " ".join(p for p in parts if p).lower()
-    if "1st edition" in blob or "first edition" in blob or "1* edition" in blob or "1 st edition" in blob:
-        return "1st Edition"
     if "limited edition" in blob:
         return "Limited Edition"
     if "unlimited" in blob:
         return "Unlimited"
-    return "unknown"
+    if _FIRST_EDITION.search(blob) or re.search(r"(?:^|\n)\s*[\"'*]?\s*edition\b", blob):
+        return "1st Edition"
+    return "N/A"
 
 
 def condition_from_text(*parts):

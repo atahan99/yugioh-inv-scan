@@ -256,7 +256,7 @@ def existing_crop(conn, scan_id, x, y, w, h):
     ).fetchone()
 
 
-def insert_inventory(conn, scan_id, crop, image_path, thumb_path, edition="unknown"):
+def insert_inventory(conn, scan_id, crop, image_path, thumb_path, edition="N/A"):
     created = now_iso()
     cur = conn.execute(
         """INSERT INTO inventory (
@@ -364,14 +364,14 @@ def apply_match(conn, inventory_id, match):
                printing_reference_id = ?,
                identification_confidence = ?,
                review_status = ?,
-               edition = COALESCE(NULLIF(edition, 'unknown'), ?)
+               edition = COALESCE(NULLIF(NULLIF(edition, 'unknown'), 'N/A'), ?)
            WHERE id = ?""",
         (
             card_id,
             printing_id,
             confidence,
             review_status,
-            match.get("edition") or "unknown",
+            match.get("edition") or "N/A",
             inventory_id,
         ),
     )

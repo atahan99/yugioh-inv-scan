@@ -59,6 +59,7 @@ PASSCODE_RE = re.compile(r"\b\d{8}\b")
 # ponytail: fixed bands; contour the text box if foil/odd crops miss often.
 PASSCODE_BAND = (0.00, 0.86, 0.50, 1.00)
 SET_BAND = (0.55, 0.68, 1.00, 0.77)
+EDITION_BAND = (0.00, 0.67, 0.42, 0.76)
 ATKDEF_RE = re.compile(r"ATK\s*/?\s*(\d{1,5}).{0,12}DEF\s*/?\s*(\d{1,5})", re.I)
 RARITIES = (
     "secret rare",
@@ -378,7 +379,7 @@ def parse_ocr_fields(raw_text, extra=None):
             fields["passcode"] = normalize_passcode(found[0])
     if not fields["edition_text"]:
         fields["edition_text"] = edition_from_text(blob)
-        if fields["edition_text"] == "unknown":
+        if fields["edition_text"] == "N/A":
             fields["edition_text"] = ""
     if not fields["rarity_text"]:
         low = blob.lower()
@@ -646,6 +647,14 @@ def ocr_card_image(image_path):
         if pass_slice.get("passcode"):
             fields["passcode"] = pass_slice["passcode"]
         targeted = True
+    if edition_from_text(fields.get("edition_text"), fields.get("raw_text")) == "N/A":
+        crop = _region_crop(image_path, EDITION_BAND)
+        if crop is not None:
+            blob = "\n".join(item.get("text") or "" for item in _vision_on_array(crop))
+            ed = edition_from_text(blob)
+            if ed != "N/A":
+                fields["edition_text"] = ed
+                targeted = True
     fields["passcode"] = normalize_passcode(fields.get("passcode"))
     fields["engine"] = "vision-targeted" if targeted else "vision"
     fields["status"] = "ok"

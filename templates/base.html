@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Yu-Gi-Oh Inventory{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=41">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=47">
 </head>
 <body>
   <!--
@@ -16,9 +16,9 @@
     FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
   -->
   <header class="top">
-    <a class="brand" href="{{ url_for('collection') }}">Yu-Gi-Oh Inventory</a>
+    <a class="brand" href="{{ url_for('collection', **collection_args) }}">Yu-Gi-Oh Inventory</a>
     <nav aria-label="Primary">
-      <a href="{{ url_for('collection') }}" {% if request.endpoint == 'collection' %}aria-current="page"{% endif %}>Collection</a>
+      <a href="{{ url_for('collection', **collection_args) }}" {% if request.endpoint == 'collection' %}aria-current="page"{% endif %}>Collection</a>
       <a href="{{ url_for('review') }}" {% if request.endpoint == 'review' %}aria-current="page"{% endif %}>
         Review
         {% if counts['needs_review'] %}
@@ -33,6 +33,8 @@
           <a href="{{ url_for('export_csv', prices=0) }}" role="menuitem">CSV (no prices)</a>
           <a href="{{ url_for('export_pdf') }}" role="menuitem">PDF</a>
           <a href="{{ url_for('export_pdf', prices=0) }}" role="menuitem">PDF (no prices)</a>
+          <a href="{{ url_for('export_pdf_grid', grid='7x5') }}" role="menuitem">PDF (grid 7×5)</a>
+          <a href="{{ url_for('export_pdf_grid', grid='6x4') }}" role="menuitem">PDF (grid 6×4)</a>
         </div>
       </details>
     </nav>
@@ -61,6 +63,6 @@
   <dialog class="zoom" id="zoom" aria-label="Zoomed card">
     <img alt="">
   </dialog>
-  <script src="{{ url_for('static', filename='app.js') }}?v=11"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=13"></script>
 </body>
 </html>

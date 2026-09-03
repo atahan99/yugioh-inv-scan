@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ item.card_name or item.card_uid }}{% endblock %}
 {% block body %}
-<a class="crumb" href="{{ url_for('collection') }}">
+<a class="crumb" href="{{ url_for('collection', **collection_args) }}">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M15 6 9 12l6 6"/></svg>
   Collection
 </a>
@@ -48,7 +48,7 @@
     <form method="post" action="{{ url_for('update_fields', inventory_id=item.id) }}" class="inline">
       <label>Edition
         <select name="edition">
-          {% for ed in ['unknown', '1st Edition', 'Limited Edition', 'Unlimited'] %}
+          {% for ed in ['N/A', '1st Edition', 'Limited Edition', 'Unlimited'] %}
             <option value="{{ ed }}" {% if item.edition == ed %}selected{% endif %}>{{ ed }}</option>
           {% endfor %}
         </select>

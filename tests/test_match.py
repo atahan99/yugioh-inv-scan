@@ -87,6 +87,21 @@ def test_name_beats_conflicting_set_code():
     assert result["review_status"] == "confirmed"
 
 
+def test_edition_from_garbled_ocr():
+    from reference import edition_from_text
+    assert edition_from_text("I Edition") == "1st Edition"
+    assert edition_from_text("1s Edition") == "1st Edition"
+    assert edition_from_text("1t Edition") == "1st Edition"
+    assert edition_from_text("st Edition") == "1st Edition"
+    assert edition_from_text("Ist Edition") == "1st Edition"
+    assert edition_from_text('1" Edition') == "1st Edition"
+    assert edition_from_text("* Edition") == "1st Edition"
+    assert edition_from_text("SUPERVISE\nEdition\nEquip only") == "1st Edition"
+    assert edition_from_text("Limited Edition") == "Limited Edition"
+    assert edition_from_text("Unlimited") == "Unlimited"
+    assert edition_from_text("no stamp here") == "N/A"
+
+
 def test_condition_from_text():
     assert condition_from_text("Lightly Played") == "LP"
     assert condition_from_text("near mint foil") == "NM"
@@ -178,5 +193,6 @@ if __name__ == "__main__":
     test_one_digit_passcode_still_matches()
     test_leading_zero_passcode_matches_integer()
     test_apply_match_keeps_stronger_identity()
+    test_edition_from_garbled_ocr()
     test_condition_from_text()
     print("test_match ok")
