@@ -7,6 +7,10 @@ data/
 work/
 exports/
 reference/yugioh_cards.json
+/*.csv
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 
 # Python environments and caches
 .venv/
@@ -30,3 +34,5 @@ htmlcov/
 .idea/
 .vscode/
 .impeccable/
+PRODUCT.md
+DESIGN.md
