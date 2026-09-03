@@ -1,31 +1,3 @@
-const handleCardSearch = async (event) => {
-  const input = event.target
-  if (!input.classList.contains("card-search")) {
-    return
-  }
-  const q = input.value.trim()
-  const select = document.getElementById(input.dataset.results)
-  if (!select) {
-    return
-  }
-  if (q.length < 2) {
-    select.innerHTML = ""
-    return
-  }
-  const res = await fetch(`/api/search-cards?q=${encodeURIComponent(q)}`)
-  const data = await res.json()
-  select.innerHTML = ""
-  for (const row of data.results) {
-    const opt = document.createElement("option")
-    opt.value = row.printing_id
-    opt.textContent = `${row.name} · ${row.set_code} · ${row.rarity || ""}`
-    select.appendChild(opt)
-  }
-  if (select.options.length) {
-    select.selectedIndex = 0
-  }
-}
-
 const handleKeyDown = (event) => {
   if (event.key !== "a" && event.key !== "A") {
     return
@@ -68,6 +40,9 @@ const setCollectionCurrency = (currency) => {
   for (const label of document.querySelectorAll(".currency-table-label")) {
     label.textContent = `Price (${currency.toUpperCase()})`
   }
+  for (const rate of document.querySelectorAll("[data-fx-rate]")) {
+    rate.hidden = currency !== "try"
+  }
   try {
     localStorage.setItem(CURRENCY_STORAGE_KEY, currency)
   } catch (_error) {
@@ -82,10 +57,61 @@ const handleCurrencySwitch = (event) => {
   }
 }
 
-document.addEventListener("input", handleCardSearch)
+const handleExportMenu = (event) => {
+  const menu = document.querySelector(".export-menu")
+  if (!menu || !menu.open) {
+    return
+  }
+  if (!menu.contains(event.target)) {
+    menu.open = false
+  }
+}
+
+const zoom = document.getElementById("zoom")
+const handleZoom = (event) => {
+  if (!zoom) {
+    return
+  }
+  const open = event.target.closest(".zoom-open")
+  if (open) {
+    const img = open.querySelector("img")
+    if (!img) {
+      return
+    }
+    const view = zoom.querySelector("img")
+    view.src = img.currentSrc || img.src
+    view.alt = img.alt
+    zoom.showModal()
+    return
+  }
+  if (event.target === zoom) {
+    zoom.close()
+  }
+}
+
+const handlePriceToggle = (event) => {
+  const button = event.target.closest("[data-hide-prices]")
+  if (!button) {
+    return
+  }
+  const hidden = button.getAttribute("aria-pressed") === "false"
+  if (hidden) {
+    document.cookie = "hide_prices=; Path=/; Max-Age=0"
+    const url = new URL(window.location.href)
+    url.searchParams.delete("public")
+    window.location.assign(url.pathname + url.search + url.hash)
+    return
+  }
+  document.cookie = "hide_prices=1; Path=/; Max-Age=31536000; SameSite=Lax"
+  window.location.reload()
+}
+
 document.addEventListener("keydown", handleKeyDown)
 document.addEventListener("click", handleRowClick)
 document.addEventListener("click", handleCurrencySwitch)
+document.addEventListener("click", handleExportMenu)
+document.addEventListener("click", handleZoom)
+document.addEventListener("click", handlePriceToggle)
 
 const currencySwitch = document.querySelector(".currency-switch")
 if (currencySwitch) {

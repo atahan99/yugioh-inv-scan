@@ -40,12 +40,17 @@
       <span class="range-row"><b>Low</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
       <span class="range-row"><b>High</b><span class="currency-value" data-usd="USD {{ collection_value.high.usd|money }}" data-eur="EUR {{ collection_value.high.eur|money }}" data-try="TRY {{ collection_value.high.try|money }}">USD {{ collection_value.high.usd|money }}</span></span>
     </div>
+    {% if fx.usd_try %}
+    <span class="summary-note" data-fx-rate hidden>
+      USD/TRY {{ fx.usd_try|money(4) }}
+    </span>
+    {% endif %}
     {% endif %}
   </div>
 </section>
 
 <section class="toolbar">
-  <form class="filters" method="get" action="{{ url_for('collection') }}">
+  <form id="collection-filters" class="filters" method="get" action="{{ url_for('collection') }}">
     <label>
       Search
       <input type="search" name="q" value="{{ q }}" placeholder="Name, set code, passcode">
@@ -116,41 +121,46 @@
         <option value="status" {% if sort == 'status' %}selected{% endif %}>Status</option>
       </select>
     </label>
-    <button type="submit">Apply</button>
   </form>
-  <details class="process-box">
-    <summary>Process a scan</summary>
-    <form class="process" method="post" action="{{ url_for('start_process') }}">
-      <label>
-        PDF
-        <select name="pdf" required>
-          {% for pdf in pdfs %}
-            <option value="{{ pdf }}">{{ pdf }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>
-        Pages
-        <input name="pages" placeholder="1-2" aria-label="Page range">
-      </label>
-      <button type="submit" {% if job.running %}disabled{% endif %}>Process</button>
-    </form>
-  </details>
+  <div class="toolbar-actions">
+    <div class="toolbar-actions-start">
+      <button type="submit" form="collection-filters">Apply</button>
+      <details class="process-box">
+        <summary>Process a scan</summary>
+        <form class="process" method="post" action="{{ url_for('start_process') }}">
+          <label>
+            PDF
+            <select name="pdf" required>
+              {% for pdf in pdfs %}
+                <option value="{{ pdf }}">{{ pdf }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            Pages
+            <input name="pages" placeholder="1-2" aria-label="Page range">
+          </label>
+          <button type="submit" {% if job.running %}disabled{% endif %}>Process</button>
+        </form>
+      </details>
+    </div>
+    <div class="toolbar-actions-end">
+      <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
+        <input type="hidden" name="ids" value="{{ price_ids }}">
+        <button type="submit">Refresh prices</button>
+      </form>
+      <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
+        <input type="hidden" name="all" value="1">
+        <button type="submit">Refresh all prices</button>
+      </form>
+    </div>
+  </div>
 </section>
 
 <div class="counts">
   <p>
     {{ total }} cards · confirmed {{ counts.confirmed or 0 }} · review {{ counts.needs_review or 0 }} · unidentified {{ counts.unidentified or 0 }}
-    {% if prices_fetched and not public_preview %} · prices {{ prices_fetched }}{% endif %}
   </p>
-  <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
-    <input type="hidden" name="ids" value="{{ price_ids }}">
-    <button type="submit">Refresh prices</button>
-  </form>
-  <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
-    <input type="hidden" name="all" value="1">
-    <button type="submit">Refresh all prices</button>
-  </form>
 </div>
 
 <div class="table-wrap inventory">
@@ -185,7 +195,7 @@
           </td>
           <td class="card-id">
             <a href="{{ url_for('detail', inventory_id=item.id) }}" aria-label="{{ item.card_uid }}">
-              <span class="id-number">{{ item.card_uid|replace('CARD-', '') }}</span>
+              <span class="id-number">{{ item.card_uid }}</span>
             </a>
           </td>
           <td class="name"><span class="name-clamp">{{ item.card_name or item.ocr_name or "—" }}</span></td>
@@ -220,7 +230,21 @@
     {% if page > 1 %}
       <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page-1) }}">Previous</a>
     {% endif %}
-    <span>Page {{ page }} / {{ pages }}</span>
+    <form class="pager-jump" method="get" action="{{ url_for('collection') }}">
+      {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+      {% if review %}<input type="hidden" name="review" value="{{ review }}">{% endif %}
+      {% if edition %}<input type="hidden" name="edition" value="{{ edition }}">{% endif %}
+      {% if source %}<input type="hidden" name="source" value="{{ source }}">{% endif %}
+      {% if rarity %}<input type="hidden" name="rarity" value="{{ rarity }}">{% endif %}
+      {% if card_type %}<input type="hidden" name="type" value="{{ card_type }}">{% endif %}
+      {% if sort and sort != 'id' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+      {% if public_preview %}<input type="hidden" name="public" value="1">{% endif %}
+      <label class="pager-jump-label">Page
+        <input type="number" name="page" min="1" max="{{ pages }}" step="1" value="{{ page }}" aria-label="Go to page">
+      </label>
+      <span>/ {{ pages }}</span>
+      <button type="submit">Go</button>
+    </form>
     {% if page < pages %}
       <a href="{{ url_for('collection', q=q, review=review, edition=edition, source=source, rarity=rarity, type=card_type, sort=sort, page=page+1) }}">Next</a>
     {% endif %}

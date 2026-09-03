@@ -1,0 +1,70 @@
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pymupdf
+
+from app import write_collection_pdf
+
+
+def _item(tmp, **overrides):
+    thumb = tmp / "0047.png"
+    if not thumb.exists():
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 16, 22), 0)
+        pix.clear_with(80)
+        pix.save(str(thumb))
+    row = {
+        "card_uid": "0047",
+        "card_name": "Lightning Blade",
+        "set_code": "LOD-EN000",
+        "card_type": "Spell Card",
+        "rarity": "Ultra Rare",
+        "edition": "1st Edition",
+        "card_description": "Equip only to a Warrior monster.",
+        "card_attribute": "SPELL",
+        "thumb_path": str(thumb),
+        "source_pdf": "YugiohPart1.pdf",
+        "source_page": 7,
+        "condition": "Unknown",
+        "prices": {"estimate": {"usd": 9999.0}},
+    }
+    row.update(overrides)
+    return row
+
+
+def test_pdf_includes_image_and_omits_source():
+    tmp = Path(tempfile.mkdtemp())
+    dest = tmp / "out.pdf"
+    write_collection_pdf(dest, [_item(tmp)], include_prices=True)
+    doc = pymupdf.open(dest)
+    text = doc[0].get_text()
+    assert "Lightning Blade" in text
+    assert "0047" in text
+    assert "LOD-EN000" in text
+    assert "YugiohPart1.pdf" not in text
+    assert "Condition" not in text
+    assert "Equip only to a Warrior monster." in text
+    assert "9,999.00" in text
+    assert doc[0].get_images()
+    doc.close()
+
+
+def test_pdf_without_prices():
+    tmp = Path(tempfile.mkdtemp())
+    dest = tmp / "out.pdf"
+    write_collection_pdf(dest, [_item(tmp)], include_prices=False)
+    text = pymupdf.open(dest)[0].get_text()
+    assert "Lightning Blade" in text
+    assert "Price" not in text
+    assert "9,999.00" not in text
+    assert "YugiohPart1.pdf" not in text
+    assert "Condition" not in text
+    assert "Equip only to a Warrior monster." in text
+
+
+if __name__ == "__main__":
+    test_pdf_includes_image_and_omits_source()
+    test_pdf_without_prices()
+    print("test_export_pdf ok")

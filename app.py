@@ -5,6 +5,7 @@ import math
 import threading
 from pathlib import Path
 
+import pymupdf
 from flask import Flask, abort, redirect, render_template, request, send_file, send_from_directory, url_for
 
 import db
@@ -25,24 +26,37 @@ from db import (
     review_queue,
     search_reference,
     setup_logging,
+    upsert_ocr,
 )
-from pipeline import list_scan_pdfs, process_pdf
+from pipeline import _ocr_as_fields, empty_ocr, fill_gaps, list_scan_pdfs, process_pdf
 from reference import (
     PRICE_SOURCE_LABELS,
+    Catalog,
     convert_amount,
     display_prices,
     ensure_fx,
     ensure_live_prices,
     import_reference,
     marketplace_links,
+    match_card,
     refresh_fx,
 )
 
 log = logging.getLogger(__name__)
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 JOB = {"running": False, "message": "", "result": None}
 JOB_LOCK = threading.Lock()
+
+
+def is_public_preview():
+    return request.args.get("public") == "1" or request.cookies.get("hide_prices") == "1"
+
+
+@app.context_processor
+def inject_public_preview():
+    return {"public_preview": is_public_preview()}
 
 
 def get_conn():
@@ -164,7 +178,6 @@ def collection():
     source = request.args.get("source", "")
     rarity = request.args.get("rarity", "")
     card_type = request.args.get("type", "")
-    public_preview = request.args.get("public") == "1"
     sort = request.args.get("sort", "id")
     page = max(int(request.args.get("page", 1) or 1), 1)
     fx = fx_view(conn)
@@ -189,6 +202,10 @@ def collection():
         )
         items, prices_fetched = attach_prices(conn, rows, fx["map"])
     pages = max(math.ceil(total / 50), 1)
+    if page > pages:
+        args = request.args.to_dict()
+        args["page"] = pages
+        return redirect(url_for("collection", **args))
     inventory_counts = counts(conn)
     return render_template(
         "collection.html",
@@ -202,7 +219,6 @@ def collection():
         source=source,
         rarity=rarity,
         card_type=card_type,
-        public_preview=public_preview,
         sort=sort,
         pdfs=list_scan_pdfs(),
         filter_options=collection_filter_options(conn),
@@ -221,6 +237,12 @@ def review():
     return render_template(
         "review.html", items=review_queue(conn), fx=fx_view(conn), job=JOB, counts=counts(conn)
     )
+
+
+@app.route("/about")
+def about():
+    conn = get_conn()
+    return render_template("about.html", fx=fx_view(conn), job=JOB, counts=counts(conn))
 
 
 @app.route("/card/<int:inventory_id>")
@@ -276,13 +298,27 @@ def mark_unidentified(inventory_id):
 @app.route("/card/<int:inventory_id>/fields", methods=["POST"])
 def update_fields(inventory_id):
     conn = get_conn()
-    edition = request.form.get("edition") or "unknown"
-    condition = request.form.get("condition") or "Unknown"
     with WRITE_LOCK:
-        conn.execute(
-            "UPDATE inventory SET edition = ?, condition = ? WHERE id = ?",
-            (edition, condition, inventory_id),
-        )
+        if "edition" in request.form:
+            conn.execute(
+                "UPDATE inventory SET edition = ?, condition = ? WHERE id = ?",
+                (
+                    request.form.get("edition") or "unknown",
+                    request.form.get("condition") or "Unknown",
+                    inventory_id,
+                ),
+            )
+        if "ocr_name" in request.form:
+            ocr = conn.execute(
+                "SELECT * FROM ocr_results WHERE inventory_id = ?", (inventory_id,)
+            ).fetchone()
+            fields = _ocr_as_fields(ocr) if ocr else empty_ocr()
+            fields["name"] = (request.form.get("ocr_name") or "").strip()
+            fields["set_code"] = (request.form.get("ocr_set") or "").strip()
+            fields["passcode"] = (request.form.get("ocr_passcode") or "").strip()
+            fields["type_text"] = (request.form.get("ocr_type") or "").strip()
+            upsert_ocr(conn, inventory_id, fields)
+            apply_match(conn, inventory_id, match_card(fields, Catalog(conn)))
         conn.commit()
     return redirect(request.referrer or url_for("detail", inventory_id=inventory_id))
 
@@ -385,14 +421,167 @@ def prices_refresh():
     return redirect(request.referrer or url_for("collection"))
 
 
-@app.route("/export.csv")
-def export_csv():
+PDF_PAGE_W = 595
+PDF_PAGE_H = 842
+PDF_MARGIN = 28
+PDF_ROW_H = 92
+PDF_THUMB_W = 40
+PDF_THUMB_H = 80
+PDF_BAR_H = 36
+PDF_CREAM = (0.98, 0.97, 0.94)
+PDF_SLATE = (0.06, 0.09, 0.16)
+PDF_GREEN = (0.13, 0.77, 0.37)
+
+
+def load_export_items():
     conn = get_conn()
     fx = fx_view(conn)
     rows, _total = list_inventory(conn, per_page=100000, page=1)
     items, _fetched = attach_prices(conn, rows, fx["map"], refresh=False)
+    return items, fx
+
+
+def _pdf_columns(include_prices):
+    x = PDF_MARGIN + PDF_THUMB_W + 8
+    specs = [
+        ("id", 30),
+        ("name", 120 if include_prices else 191),
+        ("set", 64),
+        ("type", 76),
+        ("rarity", 54),
+        ("edition", 56),
+    ]
+    if include_prices:
+        specs.append(("price", 67))
+    cols = {}
+    for key, width in specs:
+        cols[key] = (x, x + width)
+        x += width + 4
+    return cols
+
+
+def _pdf_textbox(page, box, text, fontsize=8, align=0, color=(0.1, 0.12, 0.16)):
+    page.insert_textbox(
+        pymupdf.Rect(*box),
+        str(text or "—"),
+        fontsize=fontsize,
+        fontname="helv",
+        color=color,
+        align=align,
+    )
+
+
+def write_collection_pdf(dest, items, include_prices=True):
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cols = _pdf_columns(include_prices)
+    labels = [("id", "ID"), ("name", "Name"), ("set", "Set"), ("type", "Type"), ("rarity", "Rarity"), ("edition", "Edition")]
+    if include_prices:
+        labels.append(("price", "Price"))
+    usable = PDF_PAGE_H - PDF_BAR_H - PDF_MARGIN - 28
+    rows_per_page = max(int(usable // PDF_ROW_H), 1)
+    total = len(items)
+    page_count = max(math.ceil(total / rows_per_page), 1) if total else 1
+    doc = pymupdf.open()
+    ink = (0.08, 0.11, 0.16)
+    muted = (0.4, 0.45, 0.5)
+    for page_i in range(page_count):
+        page = doc.new_page(width=PDF_PAGE_W, height=PDF_PAGE_H)
+        page.draw_rect(page.rect, color=PDF_CREAM, fill=PDF_CREAM)
+        page.draw_rect(pymupdf.Rect(0, 0, PDF_PAGE_W, PDF_BAR_H), color=PDF_SLATE, fill=PDF_SLATE)
+        page.draw_rect(
+            pymupdf.Rect(0, PDF_BAR_H, PDF_PAGE_W, PDF_BAR_H + 2),
+            color=PDF_GREEN,
+            fill=PDF_GREEN,
+        )
+        page.insert_text((PDF_MARGIN, 22), "Yu-Gi-Oh Inventory", fontsize=12, fontname="helv", color=(0.97, 0.98, 0.99))
+        page.insert_text((PDF_MARGIN + 168, 22), f"{total} cards", fontsize=9, fontname="helv", color=(0.72, 0.78, 0.84))
+        y = PDF_BAR_H + 12
+        for key, label in labels:
+            _pdf_textbox(page, (cols[key][0], y, cols[key][1], y + 12), label, fontsize=7, color=muted)
+        y += 14
+        start = page_i * rows_per_page
+        for item in items[start:start + rows_per_page]:
+            page.draw_line(
+                pymupdf.Point(PDF_MARGIN, y + PDF_ROW_H - 1),
+                pymupdf.Point(PDF_PAGE_W - PDF_MARGIN, y + PDF_ROW_H - 1),
+                color=(0.88, 0.86, 0.82),
+                width=0.4,
+            )
+            thumb = item.get("thumb_path") or item.get("image_path")
+            if thumb and Path(thumb).exists():
+                try:
+                    page.insert_image(
+                        pymupdf.Rect(PDF_MARGIN, y + 4, PDF_MARGIN + PDF_THUMB_W, y + 4 + PDF_THUMB_H),
+                        filename=str(thumb),
+                        keep_proportion=True,
+                    )
+                except Exception:
+                    pass
+            estimate = ((item.get("prices") or {}).get("estimate") or {})
+            values = {
+                "id": item.get("card_uid") or "",
+                "name": item.get("card_name") or item.get("ocr_name") or "—",
+                "set": item.get("set_code") or item.get("ocr_set_code") or "—",
+                "type": item.get("card_type") or item.get("type_text") or "—",
+                "rarity": item.get("rarity") or item.get("ocr_rarity") or "—",
+                "edition": item.get("edition") or "—",
+            }
+            if include_prices:
+                values["price"] = money(estimate.get("usd")) or "—"
+            for key, text in values.items():
+                align = 2 if key == "price" else 0
+                _pdf_textbox(page, (cols[key][0], y + 4, cols[key][1], y + 28), text, align=align)
+            desc = item.get("card_description") or item.get("ocr_description") or ""
+            extras = []
+            attr = item.get("card_attribute") or item.get("ocr_attribute")
+            if attr:
+                extras.append(str(attr))
+            atk = item.get("card_atk") if item.get("card_atk") is not None else item.get("ocr_atk")
+            defense = item.get("card_def") if item.get("card_def") is not None else item.get("ocr_def")
+            if atk is not None or defense is not None:
+                extras.append(f"ATK {atk if atk is not None else '—'} / DEF {defense if defense is not None else '—'}")
+            line2 = " · ".join(extras + ([desc] if desc else [])) or "—"
+            _pdf_textbox(
+                page,
+                (cols["id"][0], y + 32, PDF_PAGE_W - PDF_MARGIN, y + PDF_ROW_H - 6),
+                line2,
+                fontsize=7,
+                color=muted,
+            )
+            y += PDF_ROW_H
+        page.insert_text(
+            (PDF_PAGE_W - PDF_MARGIN - 40, PDF_PAGE_H - 16),
+            f"{page_i + 1} / {page_count}",
+            fontsize=8,
+            fontname="helv",
+            color=muted,
+        )
+    doc.save(dest)
+    doc.close()
+
+
+@app.route("/export.csv")
+def export_csv():
+    items, fx = load_export_items()
     dest = EXPORTS_DIR / "collection.csv"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    price_fields = {
+        "YGOPRODeck Set Price",
+        "TCGplayer Price",
+        "Cardmarket Price",
+        "eBay Price",
+        "Amazon Price",
+        "Average Price USD",
+        "Median Price USD",
+        "Average Price EUR",
+        "Median Price EUR",
+        "Average Price TRY",
+        "Median Price TRY",
+        "Last Price Update",
+        "USD/TRY Rate",
+        "Rate Fetched At",
+    }
     fields = [
         "Inventory ID",
         "Card Name",
@@ -401,7 +590,6 @@ def export_csv():
         "Set Name",
         "Rarity",
         "Edition",
-        "Condition",
         "Description",
         "ATK",
         "DEF",
@@ -427,8 +615,10 @@ def export_csv():
         "USD/TRY Rate",
         "Rate Fetched At",
     ]
+    if request.args.get("prices") == "0":
+        fields = [name for name in fields if name not in price_fields]
     with dest.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         for item in items:
             sources = (item.get("prices") or {}).get("sources") or {}
@@ -444,7 +634,6 @@ def export_csv():
                     "Set Name": item.get("set_name") or "",
                     "Rarity": item.get("rarity") or item.get("ocr_rarity") or "",
                     "Edition": item.get("edition") or "",
-                    "Condition": item.get("condition") or "",
                     "Description": item.get("card_description") or "",
                     "ATK": item.get("card_atk") if item.get("card_atk") is not None else item.get("ocr_atk"),
                     "DEF": item.get("card_def") if item.get("card_def") is not None else item.get("ocr_def"),
@@ -472,6 +661,15 @@ def export_csv():
                 }
             )
     return send_file(dest, as_attachment=True, download_name="collection.csv")
+
+
+@app.route("/export.pdf")
+def export_pdf():
+    items, _fx = load_export_items()
+    include_prices = request.args.get("prices") != "0"
+    dest = EXPORTS_DIR / ("collection.pdf" if include_prices else "collection-no-prices.pdf")
+    write_collection_pdf(dest, items, include_prices=include_prices)
+    return send_file(dest, as_attachment=True, download_name=dest.name)
 
 
 @app.route("/media/card/<name>")
@@ -513,6 +711,8 @@ def main():
     proc.add_argument("--pages")
     sub.add_parser("refresh-reference")
     sub.add_parser("refresh-prices")
+    gaps = sub.add_parser("fill-gaps")
+    gaps.add_argument("--rescan", action="store_true")
     args = parser.parse_args()
     if args.cmd == "refresh-reference":
         conn = db.connect()
@@ -526,6 +726,13 @@ def main():
         init_db(conn)
         n = ensure_live_prices(conn, inventory_card_ids(conn), force=True)
         print({"updated": n})
+        conn.close()
+        return
+    if args.cmd == "fill-gaps":
+        conn = db.connect()
+        init_db(conn)
+        result = fill_gaps(conn, rescan=args.rescan)
+        print(result)
         conn.close()
         return
     if args.cmd == "process":

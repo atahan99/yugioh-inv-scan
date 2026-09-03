@@ -156,6 +156,7 @@ def connect(path=None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
@@ -164,9 +165,69 @@ def init_db(conn=None):
     if own:
         conn = connect()
     conn.executescript(SCHEMA)
+    sync_card_uids(conn)
     conn.commit()
     if own:
         conn.close()
+
+
+def card_id_width(total):
+    return max(len(str(total or 1)), 1)
+
+
+def format_card_uid(inventory_id, total):
+    return f"{int(inventory_id):0{card_id_width(total)}d}"
+
+
+def _rename_if_stem_matches(path, old_uid, new_uid):
+    if not path or not old_uid or old_uid == new_uid:
+        return path
+    src = Path(path)
+    if src.stem != old_uid:
+        return path
+    dest = src.with_name(f"{new_uid}{src.suffix}")
+    if src.exists():
+        src.rename(dest)
+    return str(dest)
+
+
+def sync_card_uids(conn):
+    rows = conn.execute(
+        "SELECT id, card_uid, image_path, thumb_path FROM inventory"
+    ).fetchall()
+    if not rows:
+        return
+    total = len(rows)
+    targets = {row["id"]: format_card_uid(row["id"], total) for row in rows}
+    already_current = all(
+        row["card_uid"] == targets[row["id"]]
+        and Path(row["image_path"]).stem == targets[row["id"]]
+        and (not row["thumb_path"] or Path(row["thumb_path"]).stem == targets[row["id"]])
+        for row in rows
+    )
+    if already_current:
+        return
+    pending = []
+    for row in rows:
+        mid = f"_id_{row['id']}"
+        image = _rename_if_stem_matches(row["image_path"], row["card_uid"], mid)
+        thumb = (
+            _rename_if_stem_matches(row["thumb_path"], row["card_uid"], mid)
+            if row["thumb_path"]
+            else None
+        )
+        conn.execute(
+            "UPDATE inventory SET card_uid = ?, image_path = ?, thumb_path = ? WHERE id = ?",
+            (mid, image, thumb, row["id"]),
+        )
+        pending.append((row["id"], mid, image, thumb, targets[row["id"]]))
+    for inventory_id, mid, image, thumb, uid in pending:
+        image = _rename_if_stem_matches(image, mid, uid)
+        thumb = _rename_if_stem_matches(thumb, mid, uid) if thumb else None
+        conn.execute(
+            "UPDATE inventory SET card_uid = ?, image_path = ?, thumb_path = ? WHERE id = ?",
+            (uid, image, thumb, inventory_id),
+        )
 
 
 def now_iso():
@@ -216,11 +277,15 @@ def insert_inventory(conn, scan_id, crop, image_path, thumb_path, edition="unkno
             created,
         ),
     )
-    uid = f"CARD-{cur.lastrowid:06d}"
+    total = conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
+    uid = format_card_uid(cur.lastrowid, total)
     conn.execute(
         "UPDATE inventory SET card_uid = ? WHERE id = ?",
         (uid, cur.lastrowid),
     )
+    # ponytail: full rewrite only when digit width changes; gate here if scans get huge
+    if card_id_width(total) != card_id_width(total - 1):
+        sync_card_uids(conn)
     return conn.execute("SELECT * FROM inventory WHERE id = ?", (cur.lastrowid,)).fetchone()
 
 
@@ -267,6 +332,32 @@ def upsert_ocr(conn, inventory_id, fields):
 
 
 def apply_match(conn, inventory_id, match):
+    current = conn.execute(
+        """SELECT card_reference_id, printing_reference_id, identification_confidence, review_status
+           FROM inventory WHERE id = ?""",
+        (inventory_id,),
+    ).fetchone()
+    new_conf = match.get("confidence") or 0
+    old_conf = (current["identification_confidence"] or 0) if current else 0
+    old_print = current["printing_reference_id"] if current else None
+    new_print = match.get("printing_reference_id")
+    adds_print = bool(new_print and not old_print)
+    keep_old = bool(
+        current
+        and current["card_reference_id"]
+        and new_conf < old_conf
+        and not adds_print
+    )
+    if keep_old:
+        card_id = current["card_reference_id"]
+        printing_id = old_print
+        confidence = old_conf
+        review_status = current["review_status"]
+    else:
+        card_id = match.get("card_reference_id") or (current["card_reference_id"] if current else None)
+        printing_id = new_print
+        confidence = new_conf
+        review_status = match.get("review_status")
     conn.execute(
         """UPDATE inventory SET
                card_reference_id = ?,
@@ -276,10 +367,10 @@ def apply_match(conn, inventory_id, match):
                edition = COALESCE(NULLIF(edition, 'unknown'), ?)
            WHERE id = ?""",
         (
-            match.get("card_reference_id"),
-            match.get("printing_reference_id"),
-            match.get("confidence"),
-            match.get("review_status"),
+            card_id,
+            printing_id,
+            confidence,
+            review_status,
             match.get("edition") or "unknown",
             inventory_id,
         ),

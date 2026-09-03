@@ -6,16 +6,20 @@
   Collection
 </a>
 <h1>{{ item.card_name or item.ocr_name or item.card_uid }}</h1>
-<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }} · USD {{ prices.estimate.usd|money }} · EUR {{ prices.estimate.eur|money }} · TRY {{ prices.estimate.try|money }}</p>
+<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }}{% if public_preview %} · Price Private{% else %} · USD {{ prices.estimate.usd|money }} · EUR {{ prices.estimate.eur|money }} · TRY {{ prices.estimate.try|money }}{% endif %}</p>
 
 <div class="pair">
   <figure>
-    <img class="full" src="{{ url_for('media_card', name=item.image_path|fname) }}" alt="Scanned card {{ item.card_uid }}">
+    <button type="button" class="zoom-open" aria-label="Zoom scanned card {{ item.card_uid }}">
+      <img class="full" src="{{ url_for('media_card', name=item.image_path|fname) }}" alt="Scanned card {{ item.card_uid }}">
+    </button>
     <figcaption>Your scan</figcaption>
   </figure>
   <figure>
     {% if item.local_image_path %}
-      <img class="full" src="{{ url_for('media_ref', name=item.local_image_path|fname) }}" alt="Official art {{ item.card_name }}">
+      <button type="button" class="zoom-open" aria-label="Zoom official art {{ item.card_name }}">
+        <img class="full" src="{{ url_for('media_ref', name=item.local_image_path|fname) }}" alt="Official art {{ item.card_name }}">
+      </button>
     {% else %}
       <div class="empty">No official art</div>
     {% endif %}
@@ -77,6 +81,9 @@
 
 <section class="panel price-block">
   <h2>Prices</h2>
+  {% if public_preview %}
+  <p class="lede">Private</p>
+  {% else %}
   <p class="lede">Prices are YGOPRODeck marketplace snapshots. Each source name opens that site’s product page when one can be resolved, otherwise a name search. Median USD {{ prices.estimate.usd|money }} · EUR {{ prices.estimate.eur|money }} · TRY {{ prices.estimate.try|money }} (USD/TRY {{ fx.usd_try|money(4) }})</p>
   <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
     <input type="hidden" name="ids" value="{{ item.card_reference_id or '' }}">
@@ -109,5 +116,6 @@
     </table>
   </div>
   <p class="meta">USD min/avg/median: {{ prices.usd.min|money }} / {{ prices.usd.avg|money }} / {{ prices.usd.median|money }}</p>
+  {% endif %}
 </section>
 {% endblock %}

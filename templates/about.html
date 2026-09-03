@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}About{% endblock %}
+{% block body %}
+<div class="about">
+  <h1>About</h1>
+  <p class="lede">A local inventory built from scanned card pages.</p>
+  <p>This is an independent fan project. It is not affiliated with or endorsed by Konami, Yu-Gi-Oh!, YGOPRODeck, or any marketplace referenced here.</p>
+  <p class="about-steps">scan PDF <span class="about-arrow">→</span> crop cards <span class="about-arrow">→</span> read text <span class="about-arrow">→</span> match catalog</p>
+  <p>Collection is for browsing and exporting. Review is for when a match is unsure. Prices are estimates. Scans stay on this machine.</p>
+  <h2>Stack</h2>
+  <p>Flask, SQLite, and a plain HTML page. Apple Vision reads the card. Optional olmOCR via LM Studio can retry weak Vision reads. OpenCV and PyMuPDF cut cards out of the scan PDF.</p>
+  <h2>Card database</h2>
+  <p>Matches go against <a href="https://ygoprodeck.com/">YGOPRODeck</a> card data, kept in the local SQLite file.</p>
+  <h2>Prices</h2>
+  <p>YGOPRODeck marketplace snapshots from <a href="https://www.tcgplayer.com/search/yugioh/product">TCGplayer</a>, <a href="https://www.cardmarket.com/en/YuGiOh/Products/Search">Cardmarket</a>, <a href="https://www.ebay.com/sch/i.html?_nkw=Yu-Gi-Oh">eBay</a>, <a href="https://www.amazon.com/s?k=Yu-Gi-Oh">Amazon</a>, and <a href="https://www.coolstuffinc.com/main_search.php?pa=searchOnName&amp;q=Yu-Gi-Oh">CoolStuffInc</a>.</p>
+</div>
+
+<figure class="card-guide">
+  <div class="schematic-block">
+    <div class="schematic-card" aria-hidden="true">
+      <div class="sc-name" data-callout="Name">Card Name</div>
+      <div class="sc-type" data-callout="Type">[Spell Card]</div>
+      <div class="sc-art" data-callout="Artwork"></div>
+      <div class="sc-under">
+        <span class="sc-edition" data-callout="Edition">1st</span>
+        <span class="sc-set" data-callout="Set code">SDMA-EN020</span>
+      </div>
+      <div class="sc-desc" data-callout="Description">Description</div>
+      <div class="sc-pass" data-callout="Passcode">05318639</div>
+    </div>
+    <p class="schematic-label">Spell / Trap</p>
+  </div>
+  <div class="schematic-block">
+    <div class="schematic-card" aria-hidden="true">
+      <div class="sc-name">Card Name</div>
+      <div class="sc-type sc-stars" data-callout="Level">★★★★</div>
+      <div class="sc-art"></div>
+      <div class="sc-under">
+        <span class="sc-edition">1st</span>
+        <span class="sc-set">SDMA-EN020</span>
+      </div>
+      <div class="sc-kind" data-callout="Type">[Monster Card]</div>
+      <div class="sc-desc">Description</div>
+      <div class="sc-stats" data-callout="ATK / DEF">ATK / DEF</div>
+      <div class="sc-pass">05318639</div>
+    </div>
+    <p class="schematic-label">Monster</p>
+  </div>
+</figure>
+{% endblock %}

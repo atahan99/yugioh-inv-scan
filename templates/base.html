@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Yu-Gi-Oh Inventory{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=17">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=41">
 </head>
 <body>
   <!--
     THESIS: A collection you can scan like a price list — not a duel, not a dashboard of metrics.
     OWN-WORLD: Dark slate field, hairline rules, Inter, green only on primary actions and confirmed state, paper-none, foil-none.
     STORY: Find a card, read type and price, trust the scan. Review and process stay one click away.
-    FIRST VIEWPORT: Sticky bar (name, Collection, Review count, CSV, FX). Filters. Dense table: thumb, name, type, prices, status.
+    FIRST VIEWPORT: Sticky bar (name, Collection, Review count, Export). Filters. Dense table: thumb, name, type, prices, status.
     FORM: category-standard canon · seed ee1c6c87
     FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
   -->
@@ -25,17 +25,26 @@
           <span class="badge">{{ counts['needs_review'] }}</span>
         {% endif %}
       </a>
-      <a href="{{ url_for('export_csv') }}">Export CSV</a>
+      <a href="{{ url_for('about') }}" {% if request.endpoint == 'about' %}aria-current="page"{% endif %}>About</a>
+      <details class="export-menu">
+        <summary aria-haspopup="menu">Export</summary>
+        <div class="export-menu-list" role="menu">
+          <a href="{{ url_for('export_csv') }}" role="menuitem">CSV</a>
+          <a href="{{ url_for('export_csv', prices=0) }}" role="menuitem">CSV (no prices)</a>
+          <a href="{{ url_for('export_pdf') }}" role="menuitem">PDF</a>
+          <a href="{{ url_for('export_pdf', prices=0) }}" role="menuitem">PDF (no prices)</a>
+        </div>
+      </details>
     </nav>
-    <div class="fx" aria-live="polite">
-      {% if public_preview %}
-        <span>Pricing hidden in public preview</span>
-      {% elif fx.usd_try %}
-        <span>USD/TRY {{ fx.usd_try|money(4) }}</span>
-        <span class="muted">{{ fx.fetched_at }}</span>
-      {% else %}
-        <span>TRY rate unavailable</span>
+    <div class="as-of">
+      {% if fx and fx.fetched_at %}
+      <time datetime="{{ fx.fetched_at[:10] }}">{{ fx.fetched_at[:10] }}</time>
       {% endif %}
+      <button type="button" class="icon-btn price-toggle" data-hide-prices
+              aria-pressed="{{ 'false' if public_preview else 'true' }}"
+              aria-label="{{ 'Show prices' if public_preview else 'Hide prices' }}">
+        <span aria-hidden="true">$</span>
+      </button>
       <form method="post" action="{{ url_for('fx_refresh') }}">
         <button type="submit" class="icon-btn" aria-label="Refresh exchange rate">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 4v5h-5"/></svg>
@@ -49,6 +58,9 @@
   <main>
     {% block body %}{% endblock %}
   </main>
-  <script src="{{ url_for('static', filename='app.js') }}?v=3"></script>
+  <dialog class="zoom" id="zoom" aria-label="Zoomed card">
+    <img alt="">
+  </dialog>
+  <script src="{{ url_for('static', filename='app.js') }}?v=11"></script>
 </body>
 </html>
