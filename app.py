@@ -37,6 +37,7 @@ from reference import (
     ensure_fx,
     ensure_live_prices,
     import_reference,
+    listed_amount,
     marketplace_links,
     match_card,
     refresh_fx,
@@ -54,7 +55,7 @@ def is_public_preview():
     return request.args.get("public") == "1" or request.cookies.get("hide_prices") == "1"
 
 
-_COLLECTION_KEYS = ("q", "review", "edition", "source", "rarity", "type", "sort", "page", "view")
+_COLLECTION_KEYS = ("q", "review", "edition", "source", "rarity", "type", "sort", "page", "view", "market")
 
 
 def is_collection_grid():
@@ -73,13 +74,15 @@ def collection_link_args():
             continue
         if key == "view" and val != "grid":
             continue
+        if key == "market" and val not in PRICE_SOURCE_LABELS:
+            continue
         args[key] = val
     return args
 
 
 def filters_active(args=None):
     args = collection_link_args() if args is None else args
-    return bool(set(args) - {"sort", "page", "view"})
+    return bool(set(args) - {"sort", "page", "view", "market"})
 
 
 @app.context_processor
@@ -110,7 +113,7 @@ def prices_as_of(conn, card_ids):
     return max(times.values(), default=None) if times else None
 
 
-def attach_prices(conn, rows, fx, force=False, refresh=True):
+def attach_prices(conn, rows, fx, force=False, refresh=True, market=""):
     ids = page_card_ids(rows)
     if refresh:
         ensure_live_prices(conn, ids, force=force)
@@ -124,11 +127,12 @@ def attach_prices(conn, rows, fx, force=False, refresh=True):
                 fx,
             )
         item["prices"] = prices
+        item["listed"] = listed_amount(prices, market)
         priced.append(item)
     return priced, prices_as_of(conn, ids)
 
 
-def collection_value(conn, fx):
+def collection_value(conn, fx, market=""):
     """Return collection-wide average, low, and high marketplace estimates."""
     rows = conn.execute(
         "SELECT card_reference_id, printing_reference_id FROM inventory"
@@ -139,7 +143,9 @@ def collection_value(conn, fx):
         "low": {"usd": 0.0, "eur": 0.0, "try": 0.0},
         "high": {"usd": 0.0, "eur": 0.0, "try": 0.0},
     }
+    source_totals = {"usd": 0.0, "eur": 0.0, "try": 0.0}
     priced_cards = 0
+    source_priced = 0
     for row in rows:
         key = (row["card_reference_id"], row["printing_reference_id"])
         if not key[0] and not key[1]:
@@ -151,22 +157,33 @@ def collection_value(conn, fx):
                 "average": convert_amount(stats.get("avg"), None, fx),
                 "low": convert_amount(stats.get("min"), None, fx),
                 "high": convert_amount(stats.get("max"), None, fx),
+                "source": listed_amount(price_view, market) if market else None,
             }
         values = cache[key]
-        if values["average"].get("usd") is None:
-            continue
-        priced_cards += 1
-        for band in totals:
-            for currency in totals[band]:
-                amount = values[band].get(currency)
+        if values["average"] and values["average"].get("usd") is not None:
+            priced_cards += 1
+            for band in totals:
+                for currency in totals[band]:
+                    amount = (values[band] or {}).get(currency)
+                    if amount is not None:
+                        totals[band][currency] += amount
+        src = values["source"]
+        if src and src.get("usd") is not None:
+            source_priced += 1
+            for currency in source_totals:
+                amount = src.get(currency)
                 if amount is not None:
-                    totals[band][currency] += amount
-    return {**totals, "priced_cards": priced_cards, "total_cards": len(rows)}
+                    source_totals[currency] += amount
+    result = {**totals, "priced_cards": priced_cards, "total_cards": len(rows)}
+    if market:
+        result["source"] = source_totals
+        result["source_priced"] = source_priced
+    return result
 
 
 def price_sort_key(item):
-    estimate = (item.get("prices") or {}).get("estimate")
-    value = estimate.get("usd") if estimate else None
+    listed = item.get("listed") or {}
+    value = listed.get("usd") if listed else None
     return value is None, value if value is not None else 0.0
 
 
@@ -214,6 +231,9 @@ def collection():
     rarity = request.args.get("rarity", "")
     card_type = request.args.get("type", "")
     sort = request.args.get("sort", "id")
+    market = request.args.get("market", "").strip()
+    if market not in PRICE_SOURCE_LABELS:
+        market = ""
     page = max(int(request.args.get("page", 1) or 1), 1)
     fx = fx_view(conn)
     if sort in ("price_high", "price_low"):
@@ -222,7 +242,7 @@ def collection():
             rarity=rarity, card_type=card_type,
             sort="id", page=1, per_page=100000,
         )
-        all_items, _ = attach_prices(conn, rows, fx["map"], refresh=False)
+        all_items, _ = attach_prices(conn, rows, fx["map"], refresh=False, market=market)
         priced = [item for item in all_items if not price_sort_key(item)[0]]
         unpriced = [item for item in all_items if price_sort_key(item)[0]]
         priced.sort(key=lambda item: price_sort_key(item)[1], reverse=sort == "price_high")
@@ -235,7 +255,7 @@ def collection():
             conn, q=q, review=review, edition=edition, source=source,
             rarity=rarity, card_type=card_type, sort=sort, page=page
         )
-        items, prices_fetched = attach_prices(conn, rows, fx["map"])
+        items, prices_fetched = attach_prices(conn, rows, fx["map"], market=market)
     pages = max(math.ceil(total / 50), 1)
     if page > pages:
         args = request.args.to_dict()
@@ -255,11 +275,13 @@ def collection():
         rarity=rarity,
         card_type=card_type,
         sort=sort,
+        market=market,
         pdfs=list_scan_pdfs(),
         filter_options=collection_filter_options(conn),
         fx=fx,
         counts=inventory_counts,
-        collection_value=collection_value(conn, fx["map"]),
+        collection_value=collection_value(conn, fx["map"], market=market),
+        price_source_labels=PRICE_SOURCE_LABELS,
         job=JOB,
         price_ids=",".join(str(i) for i in page_card_ids(items)),
         prices_fetched=prices_fetched,
@@ -571,7 +593,7 @@ def write_collection_pdf(dest, items, include_prices=True):
             estimate = ((item.get("prices") or {}).get("estimate") or {})
             values = {
                 "id": item.get("card_uid") or "",
-                "name": item.get("card_name") or item.get("ocr_name") or "—",
+                "name": (item.get("card_name") or item.get("ocr_name") or "—").upper(),
                 "set": item.get("set_code") or item.get("ocr_set_code") or "—",
                 "type": item.get("card_type") or item.get("type_text") or "—",
                 "rarity": item.get("rarity") or "—",
@@ -652,7 +674,7 @@ def write_collection_grid_pdf(dest, items, cols=7, rows=5):
                     )
                 except Exception:
                     pass
-            name = item.get("card_name") or item.get("ocr_name") or "—"
+            name = (item.get("card_name") or item.get("ocr_name") or "—").upper()
             uid = item.get("card_uid") or ""
             edition = item.get("edition") or "N/A"
             rarity = item.get("rarity") or "—"

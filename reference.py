@@ -781,3 +781,11 @@ def display_prices(price_rows, fx):
         "estimate": convert_amount(usd_stats["median"], None, fx),
         "fx": fx,
     }
+
+
+def listed_amount(prices, market=""):
+    if not prices:
+        return None
+    if market:
+        return (prices.get("sources") or {}).get(market)
+    return prices.get("estimate")

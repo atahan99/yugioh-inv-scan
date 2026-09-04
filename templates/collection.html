@@ -31,11 +31,25 @@
         <button type="button" data-currency="try" aria-pressed="false">TRY</button>
       </div>
     </div>
-    <strong class="currency-value"
-            data-usd="USD {{ collection_value.average.usd|money }}"
-            data-eur="EUR {{ collection_value.average.eur|money }}"
-            data-try="TRY {{ collection_value.average.try|money }}">USD {{ collection_value.average.usd|money }}</strong>
-    <span class="summary-note">{{ collection_value.priced_cards }} priced cards</span>
+    <div class="summary-amounts{% if market %} has-source{% endif %}">
+      <div>
+        <strong class="currency-value"
+                data-usd="USD {{ collection_value.average.usd|money }}"
+                data-eur="EUR {{ collection_value.average.eur|money }}"
+                data-try="TRY {{ collection_value.average.try|money }}">USD {{ collection_value.average.usd|money }}</strong>
+        <span class="summary-note">{{ collection_value.priced_cards }} priced cards</span>
+      </div>
+      {% if market %}
+      <div class="summary-source">
+        <span class="summary-label">{{ price_source_labels[market] }} total</span>
+        <strong class="currency-value"
+                data-usd="USD {{ collection_value.source.usd|money }}"
+                data-eur="EUR {{ collection_value.source.eur|money }}"
+                data-try="TRY {{ collection_value.source.try|money }}">USD {{ collection_value.source.usd|money }}</strong>
+        <span class="summary-note">{{ collection_value.source_priced }} priced cards</span>
+      </div>
+      {% endif %}
+    </div>
     <div class="summary-range" aria-label="Estimated collection value range">
       <span class="range-row"><b>Low</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
       <span class="range-row"><b>High</b><span class="currency-value" data-usd="USD {{ collection_value.high.usd|money }}" data-eur="EUR {{ collection_value.high.eur|money }}" data-try="TRY {{ collection_value.high.try|money }}">USD {{ collection_value.high.usd|money }}</span></span>
@@ -52,10 +66,6 @@
 <section class="toolbar">
   <form id="collection-filters" class="filters" method="get" action="{{ url_for('collection') }}">
     {% if collection_grid %}<input type="hidden" name="view" value="grid">{% endif %}
-    <label>
-      Search
-      <input type="search" name="q" value="{{ q }}" placeholder="Name, set code, passcode">
-    </label>
     <label>
       Status
       <select name="review">
@@ -108,6 +118,15 @@
       </select>
     </label>
     <label>
+      Prices
+      <select name="market" aria-label="Price source">
+        <option value="">Estimate</option>
+        {% for key, label in price_source_labels.items() %}
+          <option value="{{ key }}" {% if market == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
       Sort
       <select name="sort">
         <option value="id" {% if sort == 'id' %}selected{% endif %}>ID</option>
@@ -148,6 +167,10 @@
         </form>
       </details>
     </div>
+    <label class="toolbar-search">
+      Search
+      <input type="search" name="q" form="collection-filters" value="{{ q }}" placeholder="Name, set code, passcode">
+    </label>
     <div class="toolbar-actions-end">
       <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
         <input type="hidden" name="ids" value="{{ price_ids }}">
@@ -240,9 +263,9 @@
           <td class="num table-price">Private</td>
           {% else %}
           <td class="num currency-value table-price"
-              data-usd="{{ item.prices.estimate.usd|money if item.prices.estimate else '—' }}"
-              data-eur="{{ item.prices.estimate.eur|money if item.prices.estimate else '—' }}"
-              data-try="{{ item.prices.estimate.try|money if item.prices.estimate else '—' }}">{{ item.prices.estimate.usd|money if item.prices.estimate else "—" }}</td>
+              data-usd="{{ item.listed.usd|money if item.listed and item.listed.usd is not none else '—' }}"
+              data-eur="{{ item.listed.eur|money if item.listed and item.listed.eur is not none else '—' }}"
+              data-try="{{ item.listed.try|money if item.listed and item.listed.try is not none else '—' }}">{{ item.listed.usd|money if item.listed and item.listed.usd is not none else "—" }}</td>
           {% endif %}
           <td class="num">{{ "%.2f"|format(item.identification_confidence) if item.identification_confidence is not none else "—" }}</td>
           <td><span class="tag {{ item.review_status }}">{{ item.review_status }}</span></td>
@@ -268,6 +291,7 @@
       {% if rarity %}<input type="hidden" name="rarity" value="{{ rarity }}">{% endif %}
       {% if card_type %}<input type="hidden" name="type" value="{{ card_type }}">{% endif %}
       {% if sort and sort != 'id' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+      {% if market %}<input type="hidden" name="market" value="{{ market }}">{% endif %}
       {% if public_preview %}<input type="hidden" name="public" value="1">{% endif %}
       {% if collection_grid %}<input type="hidden" name="view" value="grid">{% endif %}
       <label class="pager-jump-label">Page

@@ -40,7 +40,7 @@ def test_pdf_includes_image_and_omits_source():
     write_collection_pdf(dest, [_item(tmp)], include_prices=True)
     doc = pymupdf.open(dest)
     text = doc[0].get_text()
-    assert "Lightning Blade" in text
+    assert "LIGHTNING BLADE" in text
     assert "0047" in text
     assert "LOD-EN000" in text
     assert "YugiohPart1.pdf" not in text
@@ -56,7 +56,7 @@ def test_pdf_without_prices():
     dest = tmp / "out.pdf"
     write_collection_pdf(dest, [_item(tmp)], include_prices=False)
     text = pymupdf.open(dest)[0].get_text()
-    assert "Lightning Blade" in text
+    assert "LIGHTNING BLADE" in text
     assert "Price" not in text
     assert "9,999.00" not in text
     assert "YugiohPart1.pdf" not in text
@@ -74,7 +74,7 @@ def test_pdf_grid_is_7x5_without_prices():
     assert abs(doc[0].rect.width - 842) < 1
     assert abs(doc[0].rect.height - 595) < 1
     text = doc[0].get_text()
-    assert "Card 1" in text
+    assert "CARD 1" in text
     assert "0001" in text
     assert "1st Edition" in text
     assert "Ultra Rare" in text
@@ -84,7 +84,7 @@ def test_pdf_grid_is_7x5_without_prices():
     assert "Price" not in text
     assert "YugiohPart1.pdf" not in text
     assert doc[0].get_images()
-    assert "Card 36" in doc[1].get_text()
+    assert "CARD 36" in doc[1].get_text()
     doc.close()
 
 
@@ -95,8 +95,8 @@ def test_pdf_grid_6x4():
     write_collection_grid_pdf(dest, items, cols=6, rows=4)
     doc = pymupdf.open(dest)
     assert len(doc) == 2
-    assert "Card 1" in doc[0].get_text()
-    assert "Card 25" in doc[1].get_text()
+    assert "CARD 1" in doc[0].get_text()
+    assert "CARD 25" in doc[1].get_text()
     assert "9,999.00" not in doc[0].get_text()
     doc.close()
 

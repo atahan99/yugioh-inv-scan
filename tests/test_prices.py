@@ -4,8 +4,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import collection_value
 from db import SCHEMA, insert_price, newest_price_times
-from reference import stale_price_ids, store_marketplace_prices
+from reference import listed_amount, stale_price_ids, store_marketplace_prices
 
 
 def _conn():
@@ -39,6 +40,41 @@ def test_store_and_stale():
     assert stale_price_ids(conn, [1], max_age=60) == []
 
 
+def test_listed_amount_uses_one_source():
+    prices = {
+        "estimate": {"usd": 2.0, "eur": 1.8, "try": 90.0},
+        "sources": {"tcgplayer": {"usd": 1.5, "eur": 1.3, "try": 70.0}},
+    }
+    assert listed_amount(prices, "")["usd"] == 2.0
+    assert listed_amount(prices, "tcgplayer")["usd"] == 1.5
+    assert listed_amount(prices, "ebay") is None
+    assert listed_amount({}, "tcgplayer") is None
+
+
+def test_collection_value_keeps_estimate_when_source_filtered():
+    conn = _conn()
+    conn.execute("INSERT INTO scans (source_pdf, source_page, status) VALUES ('t.pdf', 1, 'done')")
+    conn.execute(
+        """INSERT INTO inventory (
+               id, card_uid, scan_id, crop_x, crop_y, crop_w, crop_h,
+               image_path, card_reference_id, edition, condition, review_status, created_at
+           ) VALUES (1, '01', 1, 0, 0, 1, 1, 'x.png', 1, 'unknown', 'Unknown', 'confirmed', '2026-01-01')"""
+    )
+    insert_price(conn, 1, None, "tcgplayer", 10, "USD", 10, "2026-01-01T00:00:00+00:00")
+    insert_price(conn, 1, None, "cardmarket", 20, "USD", 20, "2026-01-01T00:00:00+00:00")
+    estimate = collection_value(conn, {})
+    assert estimate["average"]["usd"] == 15.0
+    assert "source" not in estimate
+    tcg = collection_value(conn, {}, market="tcgplayer")
+    assert tcg["average"]["usd"] == 15.0
+    assert tcg["low"]["usd"] == 10.0
+    assert tcg["high"]["usd"] == 20.0
+    assert tcg["source"]["usd"] == 10.0
+    assert tcg["source_priced"] == 1
+
+
 if __name__ == "__main__":
     test_store_and_stale()
+    test_listed_amount_uses_one_source()
+    test_collection_value_keeps_estimate_when_source_filtered()
     print("test_prices ok")

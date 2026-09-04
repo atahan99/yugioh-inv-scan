@@ -37,9 +37,11 @@ def test_collection_grid_view():
         assert is_collection_grid() is True
         assert collection_link_args()["view"] == "grid"
         assert filters_active() is False
-    with app.test_request_context("/?view=table"):
-        assert is_collection_grid() is False
-        assert "view" not in collection_link_args()
+    with app.test_request_context("/?market=tcgplayer"):
+        assert collection_link_args() == {"market": "tcgplayer"}
+        assert filters_active() is False
+    with app.test_request_context("/?market=not-a-shop"):
+        assert collection_link_args() == {}
 
 
 if __name__ == "__main__":
