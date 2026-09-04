@@ -59,7 +59,19 @@ python app.py process --pdf "example.pdf"
 python app.py process --pdf "example.pdf" --pages "1-3,7"
 python app.py refresh-reference
 python app.py refresh-prices
+python scripts/audit_set_corrections.py
+python scripts/audit_set_corrections.py --csv exports/set-correction-audit.csv
+python scripts/recover_split_sets.py
+python scripts/retry_set_crops.py
 ```
+
+The set-correction audit opens the collection database read-only. It always reports resolution counts and proposed OCR corrections; it creates a file only when `--csv` is supplied.
+
+`recover_split_sets.py` replays saved model observations; `retry_set_crops.py` rereads only unresolved, confidently identified cards using focused local olmOCR crops. Both preview changes by default. Add `--apply` to back up the database and save same-card matches; existing printings and cross-card conflicts are left untouched. Raw observations remain available for audit. Full rescans preserve stronger accepted OCR/matches and manual printing selections.
+
+A verified set code is stored separately when the catalog has multiple rarity printings or lacks the printing. It remains searchable and exportable without inventing a rarity. Review includes these cards and offers explicit rarity choices where catalog options exist. Exact set matches never select an arbitrary rarity; raw OCR rarity remains in the OCR detail, not the canonical collection/export fields.
+
+`reference/supplemental_printings.json` records sourced omissions from the upstream catalog (currently Token Pack printings). Reference imports add these only when the card identity is unique and the set code is absent; existing upstream entries and prices are never overwritten.
 
 ## Privacy and generated data
 
@@ -84,6 +96,7 @@ pipeline.py            PDF render, detect, OCR, match
 reference.py           Catalog, prices, images, FX
 templates/             Server-rendered UI
 static/                CSS and JavaScript
+scripts/               Maintenance and audit commands (writes require --apply)
 tests/                 Regression tests
 ```
 

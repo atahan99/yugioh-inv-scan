@@ -1,0 +1,14 @@
+{
+  "description": "Observed Token Pack printings omitted from the upstream catalog. Common is the finish; TCGplayer groups it under Common / Short Print. No prices inferred.",
+  "sources": [
+    "https://yugioh.fandom.com/wiki/Set_Card_Lists:Token_Pack_(TCG-EN)",
+    "https://www.tcgplayer.com/categories/trading-and-collectible-card-games/yugioh/price-guides/yu-gi-oh-tokens"
+  ],
+  "printings": [
+    {"card_name": "Grinder Token", "set_code": "TKN3-EN001", "set_name": "Token Pack", "rarity": "Common"},
+    {"card_name": "Skyblaster Token", "set_code": "TKN3-EN002", "set_name": "Token Pack", "rarity": "Common"},
+    {"card_name": "Moon Token", "set_code": "TKN3-EN003", "set_name": "Token Pack", "rarity": "Common"},
+    {"card_name": "Regenerating Rose Token", "set_code": "TKN3-EN004", "set_name": "Token Pack", "rarity": "Common"},
+    {"card_name": "Double Dude Token", "set_code": "TKN3-EN006", "set_name": "Token Pack", "rarity": "Common"}
+  ]
+}

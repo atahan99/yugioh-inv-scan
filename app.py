@@ -269,8 +269,14 @@ def collection():
 @app.route("/review")
 def review():
     conn = get_conn()
+    items = [dict(row) for row in review_queue(conn)]
+    for item in items:
+        item["printing_options"] = conn.execute(
+            "SELECT id,rarity FROM printings_reference WHERE card_id=? AND set_code=? ORDER BY rarity,id",
+            (item["card_reference_id"], item["set_code"]),
+        ).fetchall() if not item["printing_reference_id"] else []
     return render_template(
-        "review.html", items=review_queue(conn), fx=fx_view(conn), job=JOB, counts=counts(conn)
+        "review.html", items=items, fx=fx_view(conn), job=JOB, counts=counts(conn)
     )
 
 
@@ -323,7 +329,11 @@ def mark_unidentified(inventory_id):
         conn.execute(
             """UPDATE inventory SET review_status = 'unidentified',
                card_reference_id = NULL, printing_reference_id = NULL,
-               identification_confidence = 0 WHERE id = ?""",
+               identification_confidence = 0,
+               set_resolution = 'unresolved',
+               verified_set_code = NULL,
+               set_resolution_reason = 'Manually marked unidentified'
+               WHERE id = ?""",
             (inventory_id,),
         )
         conn.commit()
@@ -348,6 +358,8 @@ def update_fields(inventory_id):
                 "SELECT * FROM ocr_results WHERE inventory_id = ?", (inventory_id,)
             ).fetchone()
             fields = _ocr_as_fields(ocr) if ocr else empty_ocr()
+            if (request.form.get("ocr_set") or "").strip() != (fields.get("set_code") or ""):
+                conn.execute("UPDATE inventory SET verified_set_code=NULL WHERE id=?", (inventory_id,))
             fields["name"] = (request.form.get("ocr_name") or "").strip()
             fields["set_code"] = (request.form.get("ocr_set") or "").strip()
             fields["passcode"] = (request.form.get("ocr_passcode") or "").strip()
@@ -369,6 +381,7 @@ def assign_card(inventory_id):
     if not row:
         abort(404)
     with WRITE_LOCK:
+        conn.execute("UPDATE inventory SET verified_set_code=NULL WHERE id=?", (inventory_id,))
         apply_match(
             conn,
             inventory_id,
@@ -378,6 +391,8 @@ def assign_card(inventory_id):
                 "confidence": 1.0,
                 "review_status": "confirmed",
                 "edition": request.form.get("edition") or "N/A",
+                "set_resolution": "exact",
+                "set_resolution_reason": "Manually assigned printing",
             },
         )
         conn.commit()
@@ -559,7 +574,7 @@ def write_collection_pdf(dest, items, include_prices=True):
                 "name": item.get("card_name") or item.get("ocr_name") or "—",
                 "set": item.get("set_code") or item.get("ocr_set_code") or "—",
                 "type": item.get("card_type") or item.get("type_text") or "—",
-                "rarity": item.get("rarity") or item.get("ocr_rarity") or "—",
+                "rarity": item.get("rarity") or "—",
                 "edition": item.get("edition") or "—",
             }
             if include_prices:
@@ -640,7 +655,7 @@ def write_collection_grid_pdf(dest, items, cols=7, rows=5):
             name = item.get("card_name") or item.get("ocr_name") or "—"
             uid = item.get("card_uid") or ""
             edition = item.get("edition") or "N/A"
-            rarity = item.get("rarity") or item.get("ocr_rarity") or "—"
+            rarity = item.get("rarity") or "—"
             card_type = item.get("card_type") or item.get("type_text") or "—"
             _pdf_textbox(page, (x, img_bottom, x + cell_w, img_bottom + 11), name, fontsize=6, align=1)
             _pdf_textbox(
@@ -741,7 +756,7 @@ def export_csv():
                     "Passcode": item.get("card_passcode") or item.get("ocr_passcode") or "",
                     "Set Code": item.get("set_code") or item.get("ocr_set_code") or "",
                     "Set Name": item.get("set_name") or "",
-                    "Rarity": item.get("rarity") or item.get("ocr_rarity") or "",
+                    "Rarity": item.get("rarity") or "",
                     "Edition": item.get("edition") or "",
                     "Description": item.get("card_description") or "",
                     "ATK": item.get("card_atk") if item.get("card_atk") is not None else item.get("ocr_atk"),

@@ -2,7 +2,7 @@
 {% block title %}Review{% endblock %}
 {% block body %}
 <h1>Review</h1>
-<p class="lede">Accept if the database card is what you scanned; edit OCR if a field is wrong.</p>
+<p class="lede">Check card identity and printing separately. For a verified set with multiple rarities, choose the rarity visible on the physical card.</p>
 {% for item in items %}
   <article class="review-card" id="review-{{ item.id }}" data-id="{{ item.id }}">
     <p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} p{{ item.source_page }}</p>
@@ -25,13 +25,26 @@
       </figure>
     </div>
     <div class="actions">
-      <form method="post" action="{{ url_for('accept_card', inventory_id=item.id) }}">
+      {% if item.card_reference_id and item.printing_reference_id %}<form method="post" action="{{ url_for('accept_card', inventory_id=item.id) }}">
         <button type="submit" class="primary" data-accept>Accept</button>
-      </form>
+      </form>{% endif %}
       <form method="post" action="{{ url_for('mark_unidentified', inventory_id=item.id) }}">
         <button type="submit">Mark unidentified</button>
       </form>
     </div>
+    {% if item.printing_options %}
+      <form method="post" action="{{ url_for('assign_card', inventory_id=item.id) }}" class="inline">
+        <label>Verified set {{ item.set_code }} — rarity
+          <select name="printing_id" required>
+            <option value="" selected disabled>Choose verified rarity</option>
+            {% for printing in item.printing_options %}<option value="{{ printing.id }}">{{ printing.rarity }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit">Confirm printing</button>
+      </form>
+    {% elif item.verified_set_code and not item.printing_reference_id %}
+      <p class="meta">The scanned set code is verified, but this printing is missing from the reference catalog.</p>
+    {% endif %}
     <form method="post" action="{{ url_for('update_fields', inventory_id=item.id) }}">
       <div class="compare">
         <section>
@@ -54,9 +67,22 @@
           <h2>Proposed match · {{ "%.2f"|format(item.identification_confidence or 0) }}</h2>
           <dl>
             <dt>Name</dt><dd>{{ item.card_name or "—" }}</dd>
-            <dt>Set</dt><dd>{{ item.set_code or "—" }} {{ item.set_name or "" }}</dd>
+            <dt>Set</dt>
+            <dd>
+              {% if item.set_resolution == "ocr_corrected" %}
+                <span class="tag needs_review">OCR corrected</span>
+                {{ item.ocr_set_code or "—" }} → {{ item.set_code or "—" }}
+                {% if item.set_resolution_reason %}<span class="meta">{{ item.set_resolution_reason }}</span>{% endif %}
+              {% elif not item.set_code %}
+                <span class="tag needs_review">{{ 'Set conflict' if item.set_resolution == 'conflict' else 'Set unresolved' }}</span>
+                — <span class="meta">{{ item.set_resolution_reason or 'No verified printing' }}</span>
+              {% else %}
+                {{ item.set_code }} {{ item.set_name or "" }}
+              {% endif %}
+              {% if item.verified_set_code and not item.printing_reference_id and not item.rarity_candidates %}<span class="tag needs_review">Set not in catalog</span>{% endif %}
+            </dd>
             <dt>Passcode</dt><dd>{{ item.card_passcode or "—" }}</dd>
-            <dt>Rarity</dt><dd>{{ item.rarity or "—" }}</dd>
+            <dt>Rarity</dt><dd>{% include '_rarity.html' %}</dd>
             <dt>Type</dt><dd>{{ item.card_type or "—" }} / {{ item.card_attribute or "—" }}</dd>
             <dt>ATK/DEF</dt><dd>{{ item.card_atk if item.card_atk is not none else "—" }}/{{ item.card_def if item.card_def is not none else "—" }}</dd>
           </dl>

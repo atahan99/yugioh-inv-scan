@@ -212,7 +212,47 @@ def normalize_set_code(text):
     if len(parts) != 2:
         return raw.translate(CONFUSIONS)
     prefix, rest = parts
+    # Treat the common I/1 glyph read as normalization; fuzzy correction below
+    # stays limited to a known card.
+    prefix = prefix.replace("I", "1")
     return f"{prefix}-{rest.translate(CONFUSIONS)}"
+
+
+def _lookup_set(set_code, catalog):
+    return catalog.by_set_code.get(normalize_set_code(set_code))
+
+
+def _same_card_set_candidates(set_code, card_id, catalog):
+    key = normalize_set_code(set_code)
+    prefix_end = key.find("-")
+    hits = []
+    for printing_id, candidate in catalog.printings_by_card.get(card_id, ()):
+        if len(key) != len(candidate):
+            continue
+        diff = [i for i, pair in enumerate(zip(key, candidate)) if pair[0] != pair[1]]
+        if len(diff) != 1:
+            continue
+        i = diff[0]
+        pair = {key[i], candidate[i]}
+        if pair == {"S", "5"}:
+            rule = "S↔5"
+        elif (
+            pair == {"E", "F"}
+            and i == prefix_end + 1
+            and i + 1 < len(key)
+            and key[i + 1] == candidate[i + 1] == "N"
+        ):
+            rule = "EN↔FN"
+        elif pair == {"1", "T"} and 0 <= i < prefix_end:
+            rule = "prefix 1↔T"
+        elif pair == {"O", "0"} and 0 <= i < prefix_end:
+            rule = "prefix O↔0"
+        elif pair == {"L", "1"} and 0 <= i < prefix_end:
+            rule = "prefix L↔1"
+        else:
+            continue
+        hits.append((printing_id, rule))
+    return hits
 
 
 def normalize_name(text):
@@ -293,6 +333,8 @@ def review_status_for(confidence):
 class Catalog:
     def __init__(self, conn):
         self.by_set_code = {}
+        self.printings_by_card = {}
+        self.printing_codes = {}
         self.by_passcode = {}
         self.by_name = {}
         self.names = []
@@ -303,9 +345,11 @@ class Catalog:
             if row["passcode"]:
                 self.by_passcode.setdefault(str(row["passcode"]).zfill(8), row["id"])
         for row in conn.execute("SELECT * FROM printings_reference"):
+            self.printing_codes[row["id"]] = row["set_code"]
             key = normalize_set_code(row["set_code"])
             if key:
                 self.by_set_code.setdefault(key, (row["id"], row["card_id"]))
+                self.printings_by_card.setdefault(row["card_id"], []).append((row["id"], key))
             name = self.cards.get(row["card_id"])
             if not name or row["card_id"] in seen_names:
                 continue
@@ -322,7 +366,7 @@ def match_card(ocr, catalog):
         name = ""
     name_key = normalize_name(name)
 
-    printing_from_set = catalog.by_set_code.get(set_code) if set_code else None
+    printing_from_set = _lookup_set(set_code, catalog) if set_code else None
     card_from_pass = catalog.by_passcode.get(passcode) if passcode else None
 
     name_hit = None
@@ -345,6 +389,12 @@ def match_card(ocr, catalog):
             if best >= 0.86:
                 name_hit = best_row
                 name_score = best
+
+    trusted_card_id = None
+    if card_from_pass and (not name_hit or name_hit[0] == card_from_pass):
+        trusted_card_id = card_from_pass
+    elif name_hit and not card_from_pass:
+        trusted_card_id = name_hit[0]
 
     card_id = None
     printing_id = None
@@ -382,6 +432,41 @@ def match_card(ocr, catalog):
         card_id, printing_id, _ = name_hit
         confidence = 0.95 if name_score >= 0.86 else min(0.69, name_score)
 
+    set_resolution = "unresolved"
+    set_resolution_reason = "no_set_code" if not set_code else "card_identity_unresolved"
+    if card_id and set_code:
+        if printing_from_set and printing_from_set[1] == card_id:
+            printing_id = printing_from_set[0]
+            set_resolution = "exact"
+            set_resolution_reason = "exact_catalog_set"
+        elif printing_from_set:
+            printing_id = None
+            set_resolution = "conflict"
+            set_resolution_reason = "exact_set_belongs_to_different_card"
+        elif trusted_card_id == card_id:
+            candidates = _same_card_set_candidates(set_code, card_id, catalog)
+            if len(candidates) == 1:
+                printing_id, rule = candidates[0]
+                set_resolution = "ocr_corrected"
+                set_resolution_reason = rule
+            else:
+                printing_id = None
+                set_resolution_reason = (
+                    "ambiguous_same_card_candidates" if candidates else "no_safe_same_card_candidate"
+                )
+        else:
+            printing_id = None
+            set_resolution_reason = "card_identity_not_independently_trusted"
+
+    verified_set_code = None
+    if set_resolution == "exact":
+        same_code = [pid for pid, code in catalog.printings_by_card.get(card_id, []) if code == set_code]
+        if len(same_code) > 1:
+            verified_set_code = catalog.printing_codes[same_code[0]]
+            printing_id = None
+            set_resolution_reason = "verified_set_multiple_rarity_printings"
+    if not set_code:
+        printing_id = None
     edition = edition_from_text(ocr.get("edition_text"), ocr.get("raw_text"))
     return {
         "card_reference_id": card_id,
@@ -389,6 +474,9 @@ def match_card(ocr, catalog):
         "confidence": round(confidence, 3) if card_id else 0.0,
         "review_status": review_status_for(confidence if card_id else 0.0),
         "edition": edition,
+        "set_resolution": set_resolution,
+        "set_resolution_reason": set_resolution_reason,
+        "verified_set_code": verified_set_code,
     }
 
 
@@ -400,6 +488,25 @@ def download_reference(dest=None):
     r.raise_for_status()
     dest.write_bytes(r.content)
     return dest
+
+
+def import_reference_supplements(conn):
+    """Add sourced missing printings, never replace an upstream catalog entry."""
+    path = Path(__file__).resolve().parent / "reference" / "supplemental_printings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    added = 0
+    for printing in data["printings"]:
+        cards = conn.execute("SELECT id FROM cards_reference WHERE name=?", (printing["card_name"],)).fetchall()
+        if len(cards) != 1:
+            continue
+        cursor = conn.execute(
+            """INSERT INTO printings_reference(card_id,set_code,set_name,rarity)
+               SELECT ?,?,?,? WHERE NOT EXISTS
+               (SELECT 1 FROM printings_reference WHERE set_code=?)""",
+            (cards[0]["id"], printing["set_code"], printing["set_name"], printing["rarity"], printing["set_code"]),
+        )
+        added += cursor.rowcount
+    return added
 
 
 def import_reference(conn, json_path=None):
@@ -448,6 +555,7 @@ def import_reference(conn, json_path=None):
                 ),
             )
         store_marketplace_prices(conn, card.get("id"), (card.get("card_prices") or [{}])[0], fetched)
+    import_reference_supplements(conn)
     conn.commit()
     log.info("Imported %s reference cards", len(cards))
     return len(cards)

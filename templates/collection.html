@@ -182,7 +182,7 @@
       {% endif %}
       <span class="name-clamp">{{ item.card_name or item.ocr_name or "—" }}</span>
       <span class="card-grid-meta">{{ item.card_uid }} · {{ item.edition or "N/A" }}</span>
-      <span class="card-grid-meta">{{ item.rarity or item.ocr_rarity or "—" }} · {{ item.card_type or item.type_text or "—" }}</span>
+      <span class="card-grid-meta">{% include '_rarity.html' %} · {{ item.card_type or item.type_text or "—" }}</span>
       {% if item.review_status != "confirmed" %}
         <span class="tag {{ item.review_status }}">{{ item.review_status }}</span>
       {% endif %}
@@ -228,13 +228,13 @@
             </a>
           </td>
           <td class="name"><span class="name-clamp">{{ item.card_name or item.ocr_name or "—" }}</span></td>
-          <td>{{ item.set_code or item.ocr_set_code or "—" }}</td>
+          <td>{% if item.set_code %}{{ item.set_code }}{% if item.verified_set_code and not item.printing_reference_id and not item.rarity_candidates %}<span class="tag needs_review">Set not in catalog</span>{% endif %}{% else %}<span class="tag needs_review">{{ 'Set conflict' if item.set_resolution == 'conflict' else 'Set unresolved' }}</span>{% if item.ocr_set_code %}<span class="meta">OCR {{ item.ocr_set_code }}</span>{% endif %}{% endif %}</td>
           <td>
             {% if item.card_type or item.type_text %}
               <span class="kind {{ kind }}">{{ item.card_type or item.type_text }}</span>
             {% else %}—{% endif %}
           </td>
-          <td>{{ item.rarity or item.ocr_rarity or "—" }}</td>
+          <td>{% include '_rarity.html' %}</td>
           <td>{{ item.edition }}</td>
           {% if public_preview %}
           <td class="num table-price">Private</td>

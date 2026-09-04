@@ -93,6 +93,11 @@ passcode is the 8-digit number at the bottom-left corner, never a set-code suffi
 edition_text is 1st Edition, Limited Edition, Unlimited, or empty.
 Never guess a set_code or passcode. Use empty string or null when unreadable."""
 
+SET_OCR_PROMPT = ('Read the collector code printed in this cropped strip of a trading card. '
+                  'Return JSON only: {"set_code":""}. Include the entire prefix, hyphen, '
+                  'language letters and collector digits exactly as visible. Do not infer '
+                  'or invent missing characters. Use an empty string if unreadable.')
+
 
 def render_pdf_page(pdf_path, page_num, dpi=RENDER_DPI):
     doc = pymupdf.open(pdf_path)
@@ -304,7 +309,7 @@ def _junk_name(line):
         return True
     if re.match(r"^\[.*\]$", line.strip()):
         return True
-    if re.search(r"\b(spell|trap)\s+card\b", low):
+    if re.fullmatch(r"[\[({\s]*(spell|trap)\s*card[\[\](){}il1!\s★☆]*", low):
         return True
     return False
 
@@ -362,6 +367,12 @@ def parse_ocr_fields(raw_text, extra=None):
         for key in fields:
             if extra.get(key) not in (None, ""):
                 fields[key] = extra[key]
+    # Some model responses put the collector suffix in the passcode field.
+    # Rejoin only explicitly read language + digits, never an actual passcode.
+    prefix = str(fields.get("set_code") or "").strip().upper()
+    suffix = str(fields.get("passcode") or "").strip().upper()
+    if SET_PREFIX_RE.fullmatch(prefix) and re.fullmatch(r"[A-Z]{2}\d{3}", suffix):
+        fields["set_code"] = f"{prefix}-{suffix}"
     fields["passcode"] = normalize_passcode(fields.get("passcode"))
     if fields.get("rarity_text") and re.match(r"^\[.*\]$", str(fields["rarity_text"]).strip()):
         fields["rarity_text"] = ""
@@ -398,6 +409,7 @@ def parse_ocr_fields(raw_text, extra=None):
                 fields["attribute"] = attr
                 break
     if not fields["name"] or _junk_name(fields["name"]):
+        fields["name"] = ""
         for line in blob.splitlines():
             line = line.strip()
             if _junk_name(line):
@@ -424,7 +436,7 @@ def parse_vision_lines(lines):
     ordered.sort()
     raw = "\n".join(t for _y, _x, t in ordered if t)
     extra = {}
-    top_lines = [t for y, _x, t in ordered if y < 0.22 and t]
+    top_lines = [t for y, _x, t in ordered if y < 0.22 and not _junk_name(t)]
     if top_lines:
         extra["name"] = max(top_lines, key=len)
     set_band = [t for y, x, t in ordered if 0.55 <= y <= 0.80 and x > 0.45 and t]
@@ -517,7 +529,7 @@ def _resize_for_olmocr(image_path):
     return buf.tobytes()
 
 
-def olmocr_ocr(image_path):
+def olmocr_ocr(image_path, prompt=OCR_PROMPT):
     png = _resize_for_olmocr(image_path)
     b64 = base64.b64encode(png).decode("ascii")
     body = {
@@ -528,7 +540,7 @@ def olmocr_ocr(image_path):
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": OCR_PROMPT},
+                    {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
                 ],
             }
@@ -610,7 +622,7 @@ def _ocr_slice(image_path, band, kind, allow_olm=True):
         return extra
     dest = _write_temp_png(crop)
     try:
-        fields = parse_olmocr_response(olmocr_ocr(dest))
+        fields = parse_olmocr_response(olmocr_ocr(dest, prompt=SET_OCR_PROMPT if kind == "set" else OCR_PROMPT))
     except Exception as exc:
         log.warning("slice olmocr %s failed: %s", kind, exc)
         return extra
@@ -764,6 +776,13 @@ def _olmocr_and_match(row, catalog, previous_fields):
     try:
         raw = olmocr_ocr(row["image_path"])
         fields = parse_olmocr_response(raw)
+        if fields.get("status") == "invalid_json":
+            raise ValueError("olmOCR returned invalid JSON")
+        if not any(fields.get(key) for key in ("name", "set_code", "passcode")):
+            raise ValueError("olmOCR returned no identifying fields")
+        for key in ("name", "set_code", "passcode", "edition_text", "rarity_text", "type_text", "attribute", "atk", "def", "description"):
+            if fields.get(key) in (None, "") and previous_fields:
+                fields[key] = previous_fields.get(key)
         fields["engine"] = "olmocr"
         attempts = []
         if previous_fields:
@@ -775,12 +794,66 @@ def _olmocr_and_match(row, catalog, previous_fields):
     except Exception as exc:
         log.warning("olmOCR failed %s: %s", row["card_uid"], exc)
         fields = dict(previous_fields or empty_ocr())
-        fields["engine"] = previous_fields.get("engine") if previous_fields else "olmocr"
-        fields["status"] = fields.get("status") or "failed"
+        fields["engine"] = "olmocr"
+        fields["status"] = "failed"
         extra = {"engine": "olmocr", "error": str(exc)}
         fields["raw_response"] = json.dumps([{"previous": previous_fields.get("raw_response") if previous_fields else None}, extra])
     match = match_card(fields, catalog)
+    if previous_fields:
+        previous_match = match_card(previous_fields, catalog)
+        if (
+            previous_match["card_reference_id"]
+            and (
+                match["card_reference_id"] != previous_match["card_reference_id"]
+                or match["confidence"] < previous_match["confidence"]
+                or (previous_match["printing_reference_id"] and not match["printing_reference_id"])
+            )
+        ):
+            attempt = {key: fields[key] for key in ("engine", "status", "raw_response")}
+            fields = {**previous_fields, **attempt, "status": "no_improvement"}
+            match = previous_match
     return row["id"], fields, match
+
+
+def _needs_olmocr(match):
+    return match["confidence"] < OLMOCR_IF_BELOW or not (match.get("printing_reference_id") or match.get("verified_set_code"))
+
+
+def _persist_ocr_match(conn, inventory_id, fields, match):
+    """Keep the accepted OCR and inventory match together during automatic retries."""
+    current = conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone()
+    old = conn.execute("SELECT * FROM ocr_results WHERE inventory_id = ?", (inventory_id,)).fetchone()
+    old_conf = current["identification_confidence"] or 0
+    same_card = current["card_reference_id"] == match.get("card_reference_id")
+    adds_print = same_card and not current["printing_reference_id"] and match.get("printing_reference_id")
+    proposed_printing = conn.execute("SELECT set_code FROM printings_reference WHERE id=?", (match.get("printing_reference_id"),)).fetchone()
+    conflicts_with_verified_set = current["verified_set_code"] and proposed_printing and normalize_set_code(proposed_printing["set_code"]) != normalize_set_code(current["verified_set_code"])
+    keep_old = (
+        conflicts_with_verified_set
+        or (old_conf > 0 and current["card_reference_id"] and not same_card)
+        or (current["printing_reference_id"] and current["printing_reference_id"] != match.get("printing_reference_id"))
+        or ((match.get("confidence") or 0) < old_conf and not adds_print)
+    )
+    if keep_old:
+        previous = _ocr_as_fields(old) if old else empty_ocr()
+        fields = {
+            **previous,
+            "engine": fields.get("engine"),
+            "status": "no_improvement",
+            "raw_response": json.dumps([
+                {"previous": previous.get("raw_response")},
+                {"engine": fields.get("engine"), "raw": fields.get("raw_response")},
+            ], ensure_ascii=False),
+        }
+        match = {key: current[key] for key in (
+            "card_reference_id", "printing_reference_id", "review_status", "edition",
+            "set_resolution", "set_resolution_reason",
+            "verified_set_code",
+        )}
+        match["confidence"] = old_conf
+    upsert_ocr(conn, inventory_id, fields)
+    apply_match(conn, inventory_id, match)
+    return fields, match
 
 
 def process_pdf(conn, pdf_name, pages=None, status=None):
@@ -844,9 +917,8 @@ def process_pdf(conn, pdf_name, pages=None, status=None):
     queued = set()
     with WRITE_LOCK:
         for inventory_id, (fields, match) in ocr_results.items():
-            upsert_ocr(conn, inventory_id, fields)
-            apply_match(conn, inventory_id, match)
-            if match["confidence"] < OLMOCR_IF_BELOW:
+            fields, match = _persist_ocr_match(conn, inventory_id, fields, match)
+            if _needs_olmocr(match):
                 row = conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone()
                 need_olm.append((row, fields))
                 queued.add(inventory_id)
@@ -858,7 +930,7 @@ def process_pdf(conn, pdf_name, pages=None, status=None):
             ocr = conn.execute("SELECT * FROM ocr_results WHERE inventory_id = ?", (row["id"],)).fetchone()
             if not ocr or ocr["engine"] == "olmocr":
                 continue
-            if fresh["review_status"] == "confirmed":
+            if fresh["review_status"] == "confirmed" and fresh["printing_reference_id"]:
                 continue
             need_olm.append((fresh, dict(ocr)))
             queued.add(row["id"])
@@ -878,8 +950,7 @@ def process_pdf(conn, pdf_name, pages=None, status=None):
     image_ids = set()
     with WRITE_LOCK:
         for inventory_id, (fields, match) in olm_results.items():
-            upsert_ocr(conn, inventory_id, fields)
-            apply_match(conn, inventory_id, match)
+            _persist_ocr_match(conn, inventory_id, fields, match)
         for row in conn.execute(
             """SELECT id, card_reference_id, printing_reference_id FROM inventory
                WHERE card_uid IN (SELECT card_uid FROM inventory i JOIN scans s ON s.id = i.scan_id WHERE s.source_pdf = ?)""",
@@ -990,8 +1061,6 @@ def fill_gaps(conn, status=None, rescan=False):
     rows = conn.execute("SELECT id, condition FROM inventory").fetchall()
     with WRITE_LOCK:
         if rescan:
-            conn.execute("UPDATE inventory SET identification_confidence = 0")
-            conn.commit()
             log.info("fill-gaps rescan %s cards", len(rows))
         if not rescan:
             for row in rows:
@@ -1000,7 +1069,7 @@ def fill_gaps(conn, status=None, rescan=False):
                 ).fetchone()
                 fields = _ocr_as_fields(ocr)
                 if fields:
-                    apply_match(conn, row["id"], match_card(fields, catalog))
+                    _persist_ocr_match(conn, row["id"], fields, match_card(fields, catalog))
                     rematched += 1
                 if fields and _maybe_set_condition(
                     conn, row["id"], row["condition"],
@@ -1027,7 +1096,7 @@ def fill_gaps(conn, status=None, rescan=False):
         if rescan:
             need_vision.append(row)
             continue
-        if ocr and ocr["engine"] == "olmocr" and not junk_pass:
+        if ocr and ocr["engine"] == "olmocr":
             continue
         if junk_pass or not ocr:
             need_vision.append(row)
@@ -1048,9 +1117,8 @@ def fill_gaps(conn, status=None, rescan=False):
         for inventory_id, (fields, match) in ocr_results.items():
             if not normalize_set_code(fields.get("set_code") or ""):
                 match["printing_reference_id"] = None
-            upsert_ocr(conn, inventory_id, fields)
-            apply_match(conn, inventory_id, match)
-            if not rescan:
+            fields, match = _persist_ocr_match(conn, inventory_id, fields, match)
+            if (not rescan) or _needs_olmocr(match):
                 row = conn.execute("SELECT * FROM inventory WHERE id = ?", (inventory_id,)).fetchone()
                 need_olm.append((row, fields))
         conn.commit()
@@ -1074,8 +1142,7 @@ def fill_gaps(conn, status=None, rescan=False):
                     for inventory_id, fields, match in pending:
                         if not normalize_set_code(fields.get("set_code") or ""):
                             match["printing_reference_id"] = None
-                        upsert_ocr(conn, inventory_id, fields)
-                        apply_match(conn, inventory_id, match)
+                        fields, match = _persist_ocr_match(conn, inventory_id, fields, match)
                         current = conn.execute(
                             "SELECT condition FROM inventory WHERE id = ?", (inventory_id,)
                         ).fetchone()

@@ -1,0 +1,4 @@
+{{ item.rarity or item.rarity_candidates or "—" }}
+{% if not item.rarity and item.verified_set_code and not item.printing_reference_id %}
+<span class="meta"><span class="tag needs_review">Verification needed</span></span>
+{% endif %}

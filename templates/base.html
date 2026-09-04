@@ -21,8 +21,9 @@
       <a href="{{ url_for('collection', **collection_args) }}" {% if request.endpoint == 'collection' %}aria-current="page"{% endif %}>Collection</a>
       <a href="{{ url_for('review') }}" {% if request.endpoint == 'review' %}aria-current="page"{% endif %}>
         Review
-        {% if counts['needs_review'] %}
-          <span class="badge">{{ counts['needs_review'] }}</span>
+        {% set review_total = counts.get('review_total', (counts.get('needs_review') or 0) + (counts.get('unidentified') or 0)) %}
+        {% if review_total %}
+          <span class="badge">{{ review_total }}</span>
         {% endif %}
       </a>
       <a href="{{ url_for('about') }}" {% if request.endpoint == 'about' %}aria-current="page"{% endif %}>About</a>

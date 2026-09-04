@@ -33,9 +33,21 @@
     <dl>
       <dt>Name</dt><dd>{{ item.card_name or "—" }}</dd>
       <dt>Passcode</dt><dd>{{ item.card_passcode or "—" }}</dd>
-      <dt>Set code</dt><dd>{{ item.set_code or "—" }}</dd>
+      <dt>Set code</dt><dd>
+          {% if item.set_resolution == "ocr_corrected" %}
+            <span class="tag needs_review">OCR corrected</span>
+            {{ item.ocr_set_code or "—" }} → {{ item.set_code or "—" }}
+            {% if item.set_resolution_reason %}<span class="meta">{{ item.set_resolution_reason }}</span>{% endif %}
+          {% elif not item.set_code %}
+            <span class="tag needs_review">{{ 'Set conflict' if item.set_resolution == 'conflict' else 'Set unresolved' }}</span>
+            — <span class="meta">{{ item.set_resolution_reason or 'No verified printing' }}</span>
+          {% else %}
+            {{ item.set_code }}
+          {% endif %}
+        {% if item.verified_set_code and not item.printing_reference_id and not item.rarity_candidates %}<span class="tag needs_review">Set not in catalog</span>{% endif %}
+      </dd>
       <dt>Set name</dt><dd>{{ item.set_name or "—" }}</dd>
-      <dt>Rarity</dt><dd>{{ item.rarity or "—" }}</dd>
+      <dt>Rarity</dt><dd>{% include '_rarity.html' %}</dd>
       <dt>Edition</dt><dd>{{ item.edition }}</dd>
       <dt>Condition</dt><dd>{{ item.condition }}</dd>
       <dt>Type</dt><dd>{{ item.card_type or "—" }} / {{ item.card_race or "—" }}</dd>

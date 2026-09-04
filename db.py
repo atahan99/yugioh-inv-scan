@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS inventory (
     condition TEXT NOT NULL DEFAULT 'Unknown',
     identification_confidence REAL,
     review_status TEXT NOT NULL DEFAULT 'unidentified',
+    set_resolution TEXT,
+    set_resolution_reason TEXT,
+    verified_set_code TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(scan_id, crop_x, crop_y, crop_w, crop_h)
 );
@@ -165,6 +168,10 @@ def init_db(conn=None):
     if own:
         conn = connect()
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(inventory)")}
+    for name in ("set_resolution", "set_resolution_reason", "verified_set_code"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE inventory ADD COLUMN {name} TEXT")
     sync_card_uids(conn)
     conn.commit()
     if own:
@@ -333,7 +340,8 @@ def upsert_ocr(conn, inventory_id, fields):
 
 def apply_match(conn, inventory_id, match):
     current = conn.execute(
-        """SELECT card_reference_id, printing_reference_id, identification_confidence, review_status
+        """SELECT card_reference_id, printing_reference_id, identification_confidence, review_status,
+                  set_resolution, set_resolution_reason, verified_set_code
            FROM inventory WHERE id = ?""",
         (inventory_id,),
     ).fetchone()
@@ -353,24 +361,37 @@ def apply_match(conn, inventory_id, match):
         printing_id = old_print
         confidence = old_conf
         review_status = current["review_status"]
+        set_resolution = current["set_resolution"]
+        set_resolution_reason = current["set_resolution_reason"]
     else:
         card_id = match.get("card_reference_id") or (current["card_reference_id"] if current else None)
         printing_id = new_print
         confidence = new_conf
         review_status = match.get("review_status")
+        set_resolution = match.get("set_resolution")
+        set_resolution_reason = match.get("set_resolution_reason")
+    verified_set_code = current["verified_set_code"] if current and card_id == current["card_reference_id"] else None
+    if not keep_old and match.get("verified_set_code"):
+        verified_set_code = match["verified_set_code"]
     conn.execute(
         """UPDATE inventory SET
+               verified_set_code = ?,
                card_reference_id = ?,
                printing_reference_id = ?,
                identification_confidence = ?,
                review_status = ?,
+               set_resolution = ?,
+               set_resolution_reason = ?,
                edition = COALESCE(NULLIF(NULLIF(edition, 'unknown'), 'N/A'), ?)
            WHERE id = ?""",
         (
+            verified_set_code,
             card_id,
             printing_id,
             confidence,
             review_status,
+            set_resolution,
+            set_resolution_reason,
             match.get("edition") or "N/A",
             inventory_id,
         ),
@@ -386,7 +407,14 @@ INV_SQL = """SELECT i.*, o.name AS ocr_name, o.set_code AS ocr_set_code,
                   cr.type AS card_type, cr.race AS card_race, cr.attribute AS card_attribute,
                   cr.atk AS card_atk, cr.def_stat AS card_def, cr.level AS card_level,
                   cr.local_image_path, cr.image_url,
-                  pr.set_code AS set_code, pr.set_name AS set_name, pr.rarity AS rarity,
+                  COALESCE(pr.set_code, i.verified_set_code) AS set_code, pr.set_name AS set_name, pr.rarity AS rarity,
+                  CASE WHEN i.printing_reference_id IS NULL THEN
+                    (SELECT group_concat(rarity, ' / ') FROM
+                      (SELECT DISTINCT candidate.rarity FROM printings_reference candidate
+                       WHERE candidate.card_id = i.card_reference_id
+                         AND candidate.set_code = i.verified_set_code
+                         AND COALESCE(candidate.rarity, '') != '' ORDER BY candidate.rarity))
+                  END AS rarity_candidates,
                   s.source_pdf, s.source_page
            FROM inventory i
            JOIN scans s ON s.id = i.scan_id
@@ -405,12 +433,12 @@ def list_inventory(
         where.append(
             """(
                 i.card_uid LIKE ? OR o.name LIKE ? OR cr.name LIKE ?
-                OR o.set_code LIKE ? OR pr.set_code LIKE ?
+                OR o.set_code LIKE ? OR pr.set_code LIKE ? OR i.verified_set_code LIKE ?
                 OR o.passcode LIKE ? OR CAST(cr.passcode AS TEXT) LIKE ?
             )"""
         )
         like = f"%{q}%"
-        args.extend([like] * 7)
+        args.extend([like] * 8)
     if review:
         where.append("i.review_status = ?")
         args.append(review)
@@ -436,8 +464,8 @@ def list_inventory(
         "id": "i.id ASC",
         "name": "COALESCE(cr.name, o.name, '') COLLATE NOCASE ASC",
         "name_desc": "COALESCE(cr.name, o.name, '') COLLATE NOCASE DESC",
-        "set": "COALESCE(pr.set_code, o.set_code, '') ASC",
-        "set_desc": "COALESCE(pr.set_code, o.set_code, '') DESC",
+        "set": "COALESCE(pr.set_code, i.verified_set_code, o.set_code, '') ASC",
+        "set_desc": "COALESCE(pr.set_code, i.verified_set_code, o.set_code, '') DESC",
         "confidence": "i.identification_confidence DESC NULLS LAST",
         "confidence_low": "i.identification_confidence ASC NULLS LAST",
         "status": "i.review_status ASC",
@@ -467,7 +495,7 @@ def get_inventory_detail(conn, inventory_id):
 
 def review_queue(conn):
     return conn.execute(
-        f"{INV_SQL} WHERE i.review_status = 'needs_review' ORDER BY i.id"
+        f"{INV_SQL} WHERE i.review_status IN ('needs_review', 'unidentified') OR i.printing_reference_id IS NULL ORDER BY i.id"
     ).fetchall()
 
 
@@ -575,7 +603,8 @@ def counts(conn):
                COUNT(*) AS total,
                SUM(review_status = 'confirmed') AS confirmed,
                SUM(review_status = 'needs_review') AS needs_review,
-               SUM(review_status = 'unidentified') AS unidentified
+               SUM(review_status = 'unidentified') AS unidentified,
+               SUM(review_status IN ('needs_review', 'unidentified') OR printing_reference_id IS NULL) AS review_total
            FROM inventory"""
     ).fetchone()
     type_rows = conn.execute(

@@ -82,6 +82,15 @@ def test_spell_card_not_rarity():
     assert "[" not in (fields["rarity_text"] or "")
 
 
+def test_model_split_collector_suffix():
+    fields = parse_olmocr_response('{"name":"Nightmare\'s Steelcage","set_code":"SDMA","passcode":"EN021"}')
+    assert fields["set_code"] == "SDMA-EN021"
+    assert fields["passcode"] == ""
+    for value in ("46986414", "021", "EN02", "EN021 extra"):
+        fields = parse_ocr_fields("", {"set_code": "SDMA", "passcode": value})
+        assert fields["set_code"] == "SDMA"
+
+
 def test_olmocr_strict_json():
     raw = '{"name":"Blue-Eyes White Dragon","set_code":"LOB-001","passcode":"89631139","edition_text":"","rarity_text":"Ultra Rare","type_text":"Dragon","attribute":"LIGHT","atk":3000,"def":2500,"description":"This legendary dragon","raw_text":"Blue-Eyes"}'
     fields = parse_olmocr_response(raw)
@@ -121,6 +130,18 @@ def test_bracket_type_is_not_name():
     assert fields["passcode"] == "91597389"
 
 
+def test_malformed_heading_is_not_name():
+    for heading in ("[SPELL CARDI", "[TRAP CARD1", "[SPELL CARD] (★)", "SPELL CARD"):
+        lines = [
+            {"text": "Worm Bait", "bbox": {"x": 0.1, "y": 0.90}},
+            {"text": heading, "bbox": {"x": 0.5, "y": 0.82}},
+        ]
+        assert parse_vision_lines(lines)["name"] == "Worm Bait"
+        assert parse_ocr_fields("Worm Bait\n" + heading, {"name": heading})["name"] == "Worm Bait"
+        assert parse_ocr_fields(heading, {"name": heading})["name"] == ""
+    assert parse_ocr_fields("Spell Card Exchange")["name"] == "Spell Card Exchange"
+
+
 def test_parse_ocr_fields_from_blob():
     fields = parse_ocr_fields("Summoned Skull\nMRL-010\n70781052\nLimited Edition\nATK/2500 DEF/1200")
     assert fields["set_code"] == "MRL-010"
@@ -135,10 +156,12 @@ if __name__ == "__main__":
     test_split_set_tokens_join()
     test_olmocr_junk_passcode_dropped()
     test_spell_card_not_rarity()
+    test_model_split_collector_suffix()
     test_olmocr_strict_json()
     test_olmocr_fenced_json()
     test_olmocr_natural_text_wrapper()
     test_olmocr_garbage()
     test_parse_ocr_fields_from_blob()
     test_bracket_type_is_not_name()
+    test_malformed_heading_is_not_name()
     print("test_ocr_parse ok")

@@ -43,6 +43,21 @@ def test_ocr_errors_resolve_dark_magician():
     assert result["review_status"] == "confirmed"
 
 
+def test_observed_prefix_confusions_stay_same_card():
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference(id,name,passcode) VALUES(1,'Safe Card',1)")
+    conn.executemany("INSERT INTO printings_reference(id,card_id,set_code) VALUES(?,1,?)", [(1,'HA01-EN018'),(2,'SDDL-EN038')])
+    catalog = Catalog(conn)
+    for raw, printing in [('HAO1-EN018',1),('SDD1-EN038',2)]:
+        result = match_card({'name':'Safe Card','passcode':'00000001','set_code':raw}, catalog)
+        assert result['printing_reference_id'] == printing
+        assert result['set_resolution'] == 'ocr_corrected'
+        assert match_card({'set_code':raw}, catalog)['printing_reference_id'] is None
+    conn.close()
+
+
 def test_weak_name_stays_unidentified():
     catalog = _catalog()
     result = match_card({"name": "MAGIC", "set_code": "", "passcode": ""}, catalog)
@@ -74,6 +89,8 @@ def test_passcode_beats_conflicting_set_code():
     assert result["card_reference_id"] == 2
     assert result["printing_reference_id"] is None
     assert result["review_status"] == "confirmed"
+    assert result["set_resolution"] == "conflict"
+    assert result["set_resolution_reason"] == "exact_set_belongs_to_different_card"
 
 
 def test_name_beats_conflicting_set_code():
@@ -83,8 +100,115 @@ def test_name_beats_conflicting_set_code():
         catalog,
     )
     assert result["card_reference_id"] == 2
+    assert result["printing_reference_id"] is None
     assert result["confidence"] >= 0.95
     assert result["review_status"] == "confirmed"
+    assert result["set_resolution"] == "conflict"
+
+
+def test_ocr_s_for_five_in_set_prefix():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO cards_reference (id, passcode, name) VALUES (36361633, 36361633, 'Threatening Roar')"
+    )
+    conn.execute(
+        """INSERT INTO printings_reference (id, card_id, set_code, set_name, rarity)
+           VALUES (1, 36361633, 'BP02-EN184', 'Battle Pack 2', 'Common')"""
+    )
+    conn.execute(
+        """INSERT INTO printings_reference (id, card_id, set_code, set_name, rarity)
+           VALUES (2, 36361633, '5DS3-EN036', 'Starter Deck: Duelist Toolbox', 'Common')"""
+    )
+    result = match_card(
+        {"name": "THREATENING ROAr", "set_code": "SDS3-EN036", "passcode": "36361633"},
+        Catalog(conn),
+    )
+    assert result["card_reference_id"] == 36361633
+    assert result["printing_reference_id"] == 2
+    assert result["review_status"] == "confirmed"
+    assert result["set_resolution"] == "ocr_corrected"
+    assert result["set_resolution_reason"] == "S↔5"
+
+
+def test_ocr_i_for_one_in_set_prefix():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute(
+        "INSERT INTO cards_reference (id, passcode, name) VALUES (1, 40830387, 'Ancient Gear Fist')"
+    )
+    conn.execute(
+        """INSERT INTO printings_reference (id, card_id, set_code, set_name, rarity)
+           VALUES (1, 1, 'SD10-EN020', 'Structure Deck: Machine Re-Volt', 'Common')"""
+    )
+    result = match_card(
+        {"name": "Ancient Gear Fist", "set_code": "SDI0-EN020", "passcode": "40830387"},
+        Catalog(conn),
+    )
+    assert result["printing_reference_id"] == 1
+    assert result["set_resolution"] == "exact"
+
+
+def test_ocr_en_for_fn_only_within_language_token():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference (id, passcode, name) VALUES (1, 1, 'Safe Card')")
+    conn.execute(
+        "INSERT INTO printings_reference (id, card_id, set_code) VALUES (1, 1, 'PTDN-EN060')"
+    )
+    result = match_card(
+        {"name": "Safe Card", "set_code": "PTDN-FN060", "passcode": "00000001"},
+        Catalog(conn),
+    )
+    assert result["printing_reference_id"] == 1
+    assert result["set_resolution"] == "ocr_corrected"
+    assert result["set_resolution_reason"] == "EN↔FN"
+
+
+def test_ambiguous_same_card_set_correction_is_rejected():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference (id, passcode, name) VALUES (1, 1, 'Safe Card')")
+    conn.execute("INSERT INTO printings_reference (id, card_id, set_code) VALUES (1, 1, '5DS3-EN036')")
+    conn.execute("INSERT INTO printings_reference (id, card_id, set_code) VALUES (2, 1, 'SD53-EN036')")
+    result = match_card(
+        {"name": "Safe Card", "set_code": "SDS3-EN036", "passcode": "00000001"},
+        Catalog(conn),
+    )
+    assert result["printing_reference_id"] is None
+    assert result["set_resolution"] == "unresolved"
+    assert result["set_resolution_reason"] == "ambiguous_same_card_candidates"
+
+
+def test_collector_number_substitution_is_rejected():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference (id, passcode, name) VALUES (1, 1, 'Safe Card')")
+    conn.execute("INSERT INTO printings_reference (id, card_id, set_code) VALUES (1, 1, 'TEST-EN073')")
+    result = match_card(
+        {"name": "Safe Card", "set_code": "TEST-EN023", "passcode": "00000001"},
+        Catalog(conn),
+    )
+    assert result["printing_reference_id"] is None
+    assert result["set_resolution_reason"] == "no_safe_same_card_candidate"
+
+
+def test_set_correction_cannot_identify_card():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference (id, passcode, name) VALUES (1, 1, 'Safe Card')")
+    conn.execute("INSERT INTO printings_reference (id, card_id, set_code) VALUES (1, 1, '5DS3-EN036')")
+    result = match_card({"name": "", "set_code": "SDS3-EN036", "passcode": ""}, Catalog(conn))
+    assert result["card_reference_id"] is None
+    assert result["printing_reference_id"] is None
+    assert result["set_resolution"] == "unresolved"
+    assert result["set_resolution_reason"] == "card_identity_unresolved"
 
 
 def test_edition_from_garbled_ocr():
@@ -157,6 +281,7 @@ def test_set_code_only_is_confirmed():
     assert result["card_reference_id"] == 46986414
     assert result["confidence"] >= 0.95
     assert result["review_status"] == "confirmed"
+    assert result["set_resolution"] == "exact"
 
 
 def test_one_digit_passcode_still_matches():
@@ -182,12 +307,33 @@ def test_leading_zero_passcode_matches_integer():
     assert result["card_reference_id"] == 5318639
 
 
+def test_exact_set_does_not_guess_rarity():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO cards_reference(id,name) VALUES(1,'Safe Card')")
+    conn.executemany("INSERT INTO printings_reference(id,card_id,set_code,rarity) VALUES(?,1,'TEST-EN001',?)", [(1,'Rare'),(2,'Ultimate Rare')])
+    result = match_card({'name':'Safe Card','set_code':'TEST-EN001'}, Catalog(conn))
+    assert result['card_reference_id'] == 1
+    assert result['printing_reference_id'] is None
+    assert result['verified_set_code'] == 'TEST-EN001'
+    assert result['set_resolution_reason'] == 'verified_set_multiple_rarity_printings'
+
+
 if __name__ == "__main__":
+    test_exact_set_does_not_guess_rarity()
+    test_observed_prefix_confusions_stay_same_card()
     test_ocr_errors_resolve_dark_magician()
     test_weak_name_stays_unidentified()
     test_name_beats_conflicting_passcode()
     test_passcode_beats_conflicting_set_code()
     test_name_beats_conflicting_set_code()
+    test_ocr_s_for_five_in_set_prefix()
+    test_ocr_i_for_one_in_set_prefix()
+    test_ocr_en_for_fn_only_within_language_token()
+    test_ambiguous_same_card_set_correction_is_rejected()
+    test_collector_number_substitution_is_rejected()
+    test_set_correction_cannot_identify_card()
     test_olmocr_covers_needs_review()
     test_set_code_only_is_confirmed()
     test_one_digit_passcode_still_matches()
