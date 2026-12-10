@@ -408,6 +408,7 @@ INV_SQL = """SELECT i.*, o.name AS ocr_name, o.set_code AS ocr_set_code,
                   cr.atk AS card_atk, cr.def_stat AS card_def, cr.level AS card_level,
                   cr.local_image_path, cr.image_url,
                   COALESCE(pr.set_code, i.verified_set_code) AS set_code, pr.set_name AS set_name, pr.rarity AS rarity,
+                  pr.set_price AS printing_price,
                   CASE WHEN i.printing_reference_id IS NULL THEN
                     (SELECT group_concat(rarity, ' / ') FROM
                       (SELECT DISTINCT candidate.rarity FROM printings_reference candidate

@@ -6,7 +6,7 @@
   Collection
 </a>
 <h1 class="card-name">{{ item.card_name or item.ocr_name or item.card_uid }}</h1>
-<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }}{% if public_preview %} · Price Private{% else %} · USD {{ prices.estimate.usd|money }} · EUR {{ prices.estimate.eur|money }} · TRY {{ prices.estimate.try|money }}{% endif %}</p>
+<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }}{% if public_preview %} · Price Private{% else %} · USD {{ prices.preferred.usd|money }} · EUR {{ prices.preferred.eur|money }} · TRY {{ prices.preferred.try|money }}{% endif %}</p>
 
 <div class="pair">
   <figure>
@@ -116,7 +116,7 @@
   {% if public_preview %}
   <p class="lede">Private</p>
   {% else %}
-  <p class="lede">Prices are YGOPRODeck marketplace snapshots. Each source name opens that site’s product page when one can be resolved, otherwise a name search. Median USD {{ prices.estimate.usd|money }} · EUR {{ prices.estimate.eur|money }} · TRY {{ prices.estimate.try|money }} (USD/TRY {{ fx.usd_try|money(4) }})</p>
+  <p class="lede">Prices are YGOPRODeck marketplace snapshots. TCGplayer uses this printing’s price when that is higher. TCGplayer USD {{ prices.preferred.usd|money }} · EUR {{ prices.preferred.eur|money }} · TRY {{ prices.preferred.try|money }} (USD/TRY {{ fx.usd_try|money(4) }})</p>
   <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
     <input type="hidden" name="ids" value="{{ item.card_reference_id or '' }}">
     <button type="submit">Refresh prices</button>

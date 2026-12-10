@@ -619,6 +619,25 @@ def stale_price_ids(conn, card_ids, max_age=PRICE_TTL):
     return stale
 
 
+def update_printing_set_prices(conn, card):
+    card_id = (card or {}).get("id")
+    if not card_id:
+        return 0
+    n = 0
+    for printing in card.get("card_sets") or []:
+        price = _price(printing.get("set_price"))
+        if price is None or not printing.get("set_code"):
+            continue
+        cur = conn.execute(
+            """UPDATE printings_reference
+               SET set_price = ?
+               WHERE card_id = ? AND set_code = ? AND COALESCE(rarity, '') = COALESCE(?, '')""",
+            (price, card_id, printing.get("set_code"), printing.get("set_rarity")),
+        )
+        n += cur.rowcount
+    return n
+
+
 def ensure_live_prices(conn, card_ids, max_age=PRICE_TTL, force=False):
     ids = list(dict.fromkeys(i for i in card_ids if i))
     if not ids:
@@ -636,6 +655,7 @@ def ensure_live_prices(conn, card_ids, max_age=PRICE_TTL, force=False):
     with WRITE_LOCK:
         for card in cards:
             n += store_marketplace_prices(conn, card.get("id"), (card.get("card_prices") or [{}])[0], fetched)
+            update_printing_set_prices(conn, card)
         conn.commit()
     return n
 
@@ -755,10 +775,17 @@ def price_stats(values):
     }
 
 
-def display_prices(price_rows, fx):
-    usd_values = []
+def _positive(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def display_prices(price_rows, fx, printing_price=None):
     sources = {}
-    for source, row in price_rows.items():
+    for source, row in (price_rows or {}).items():
         price = row["price"]
         currency = row["currency"]
         usd = row["price_usd"] or (price if currency == "USD" else None)
@@ -772,13 +799,38 @@ def display_prices(price_rows, fx):
             "try": converted["try"],
             "fetched_at": row["fetched_at"],
         }
-        if converted["usd"] and source != "ygoprodeck_set":
-            usd_values.append(converted["usd"])
-    usd_stats = price_stats(usd_values)
+    # Owned printing's TCGplayer price beats the generic card quote when it is higher.
+    printing = _positive(printing_price)
+    tcg_usd = _positive((sources.get("tcgplayer") or {}).get("usd"))
+    if printing is not None and (tcg_usd is None or printing > tcg_usd):
+        converted = convert_amount(printing, None, fx)
+        sources["tcgplayer"] = {
+            "price": printing,
+            "currency": "USD",
+            "usd": converted["usd"],
+            "eur": converted["eur"],
+            "try": converted["try"],
+            "fetched_at": (sources.get("tcgplayer") or {}).get("fetched_at"),
+        }
+        tcg_usd = printing
+    others = [
+        _positive(row.get("usd"))
+        for source, row in sources.items()
+        if source not in ("tcgplayer", "ygoprodeck_set")
+    ]
+    others = [value for value in others if value is not None]
+    # Low end is TCGplayer. With no TCGplayer quote, use the highest other source.
+    preferred_usd = tcg_usd if tcg_usd is not None else (max(others) if others else None)
+    highs = [value for value in [preferred_usd, *others] if value is not None]
+    high_usd = max(highs) if highs else None
+    usd_stats = price_stats(([tcg_usd] if tcg_usd is not None else []) + others)
     return {
         "sources": sources,
         "usd": usd_stats,
         "estimate": convert_amount(usd_stats["median"], None, fx),
+        "preferred": convert_amount(preferred_usd, None, fx),
+        "low": convert_amount(preferred_usd, None, fx),
+        "high": convert_amount(high_usd, None, fx),
         "fx": fx,
     }
 
@@ -786,6 +838,6 @@ def display_prices(price_rows, fx):
 def listed_amount(prices, market=""):
     if not prices:
         return None
-    if market:
-        return (prices.get("sources") or {}).get(market)
-    return prices.get("estimate")
+    if not market:
+        return prices.get("preferred") or prices.get("estimate")
+    return (prices.get("sources") or {}).get(market)

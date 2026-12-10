@@ -125,6 +125,7 @@ def attach_prices(conn, rows, fx, force=False, refresh=True, market=""):
             prices = display_prices(
                 latest_prices(conn, row["card_reference_id"], row["printing_reference_id"]),
                 fx,
+                row["printing_price"] if "printing_price" in row.keys() else None,
             )
         item["prices"] = prices
         item["listed"] = listed_amount(prices, market)
@@ -133,9 +134,11 @@ def attach_prices(conn, rows, fx, force=False, refresh=True, market=""):
 
 
 def collection_value(conn, fx, market=""):
-    """Return collection-wide average, low, and high marketplace estimates."""
+    """TCGplayer is the collection value. Low uses that price; high uses the best quote."""
     rows = conn.execute(
-        "SELECT card_reference_id, printing_reference_id FROM inventory"
+        """SELECT i.card_reference_id, i.printing_reference_id, pr.set_price
+           FROM inventory i
+           LEFT JOIN printings_reference pr ON pr.id = i.printing_reference_id"""
     ).fetchall()
     cache = {}
     totals = {
@@ -151,12 +154,13 @@ def collection_value(conn, fx, market=""):
         if not key[0] and not key[1]:
             continue
         if key not in cache:
-            price_view = display_prices(latest_prices(conn, key[0], key[1]), fx)
-            stats = price_view.get("usd") or {}
+            price_view = display_prices(
+                latest_prices(conn, key[0], key[1]), fx, row["set_price"]
+            )
             cache[key] = {
-                "average": convert_amount(stats.get("avg"), None, fx),
-                "low": convert_amount(stats.get("min"), None, fx),
-                "high": convert_amount(stats.get("max"), None, fx),
+                "average": price_view.get("preferred"),
+                "low": price_view.get("low"),
+                "high": price_view.get("high"),
                 "source": listed_amount(price_view, market) if market else None,
             }
         values = cache[key]
@@ -316,7 +320,11 @@ def detail(inventory_id):
         abort(404)
     fx = fx_view(conn)
     ensure_live_prices(conn, [row["card_reference_id"]])
-    prices = display_prices(latest_prices(conn, row["card_reference_id"], row["printing_reference_id"]), fx["map"])
+    prices = display_prices(
+        latest_prices(conn, row["card_reference_id"], row["printing_reference_id"]),
+        fx["map"],
+        row["printing_price"],
+    )
     item = dict(row)
     price_source_urls = marketplace_links(
         item.get("card_name") or item.get("ocr_name"),
@@ -590,7 +598,8 @@ def write_collection_pdf(dest, items, include_prices=True):
                     )
                 except Exception:
                     pass
-            estimate = ((item.get("prices") or {}).get("estimate") or {})
+            prices = item.get("prices") or {}
+            estimate = prices.get("preferred") or prices.get("estimate") or {}
             values = {
                 "id": item.get("card_uid") or "",
                 "name": (item.get("card_name") or item.get("ocr_name") or "—").upper(),

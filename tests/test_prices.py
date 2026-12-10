@@ -6,7 +6,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import collection_value
 from db import SCHEMA, insert_price, newest_price_times
-from reference import listed_amount, stale_price_ids, store_marketplace_prices
+from reference import (
+    display_prices,
+    listed_amount,
+    stale_price_ids,
+    store_marketplace_prices,
+    update_printing_set_prices,
+)
 
 
 def _conn():
@@ -51,7 +57,7 @@ def test_listed_amount_uses_one_source():
     assert listed_amount({}, "tcgplayer") is None
 
 
-def test_collection_value_keeps_estimate_when_source_filtered():
+def test_collection_value_prefers_tcgplayer_and_keeps_the_high_quote():
     conn = _conn()
     conn.execute("INSERT INTO scans (source_pdf, source_page, status) VALUES ('t.pdf', 1, 'done')")
     conn.execute(
@@ -63,18 +69,68 @@ def test_collection_value_keeps_estimate_when_source_filtered():
     insert_price(conn, 1, None, "tcgplayer", 10, "USD", 10, "2026-01-01T00:00:00+00:00")
     insert_price(conn, 1, None, "cardmarket", 20, "USD", 20, "2026-01-01T00:00:00+00:00")
     estimate = collection_value(conn, {})
-    assert estimate["average"]["usd"] == 15.0
+    assert estimate["average"]["usd"] == 10.0
+    assert estimate["low"]["usd"] == 10.0
+    assert estimate["high"]["usd"] == 20.0
     assert "source" not in estimate
     tcg = collection_value(conn, {}, market="tcgplayer")
-    assert tcg["average"]["usd"] == 15.0
+    assert tcg["average"]["usd"] == 10.0
     assert tcg["low"]["usd"] == 10.0
     assert tcg["high"]["usd"] == 20.0
     assert tcg["source"]["usd"] == 10.0
     assert tcg["source_priced"] == 1
 
 
+def test_printing_price_raises_tcgplayer_and_fallback_uses_the_highest_quote():
+    shown = display_prices(
+        {
+            "tcgplayer": {"price": 10, "currency": "USD", "price_usd": 10, "fetched_at": "2026-01-01"},
+            "ebay": {"price": 15, "currency": "USD", "price_usd": 15, "fetched_at": "2026-01-01"},
+        },
+        {},
+        printing_price=40,
+    )
+    assert shown["sources"]["tcgplayer"]["usd"] == 40
+    assert shown["preferred"]["usd"] == 40
+    assert shown["low"]["usd"] == 40
+    assert shown["high"]["usd"] == 40
+
+    fallback = display_prices(
+        {
+            "ebay": {"price": 4, "currency": "USD", "price_usd": 4, "fetched_at": "2026-01-01"},
+            "amazon": {"price": 9, "currency": "USD", "price_usd": 9, "fetched_at": "2026-01-01"},
+        },
+        {},
+    )
+    assert fallback["preferred"]["usd"] == 9
+    assert fallback["low"]["usd"] == 9
+    assert fallback["high"]["usd"] == 9
+
+
+def test_update_printing_set_prices_writes_the_matching_rarity():
+    conn = _conn()
+    conn.execute(
+        """INSERT INTO printings_reference (id, card_id, set_code, set_name, rarity, set_price)
+           VALUES (1, 1, 'LOB-EN005', 'Legend of Blue Eyes', 'Ultra Rare', 1)"""
+    )
+    n = update_printing_set_prices(
+        conn,
+        {
+            "id": 1,
+            "card_sets": [
+                {"set_code": "LOB-EN005", "set_rarity": "Ultra Rare", "set_price": "74.49"},
+                {"set_code": "LOB-EN005", "set_rarity": "Common", "set_price": "0.16"},
+            ],
+        },
+    )
+    assert n == 1
+    assert conn.execute("SELECT set_price FROM printings_reference WHERE id = 1").fetchone()[0] == 74.49
+
+
 if __name__ == "__main__":
     test_store_and_stale()
     test_listed_amount_uses_one_source()
-    test_collection_value_keeps_estimate_when_source_filtered()
+    test_collection_value_prefers_tcgplayer_and_keeps_the_high_quote()
+    test_printing_price_raises_tcgplayer_and_fallback_uses_the_highest_quote()
+    test_update_printing_set_prices_writes_the_matching_rarity()
     print("test_prices ok")
