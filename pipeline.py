@@ -170,7 +170,7 @@ def _guess_grid(width, height, dpi=RENDER_DPI):
         rc, cc = max(1, int(round(rows))), max(1, int(round(cols)))
         if 1 <= rc * cc <= 16 and err < best[2]:
             best = (rc, cc, err)
-    if best[2] <= 0.45 and best[0] * best[1] >= 2:
+    if best[2] <= 0.35 and best[0] * best[1] >= 2:
         return best[0], best[1]
     return 1, 1
 
@@ -227,39 +227,50 @@ def detect_cards(page_bgr):
     min_area = page_area * 0.012
 
     candidates = []
-    for thresh in (
-        cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 5),
-        cv2.Canny(blur, 40, 120),
+    edges = cv2.Canny(blur, 40, 120)
+    card_area = np.prod(_card_px())
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    for thresh, iterations, mode in (
+        (cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 5), 2, cv2.RETR_EXTERNAL),
+        (edges, 2, cv2.RETR_EXTERNAL),
+        # touching cards share an outer contour; their own borders survive as inner contours
+        (edges, 1, cv2.RETR_LIST),
     ):
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-        closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=2)
-        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=iterations)
+        contours, _ = cv2.findContours(closed, mode, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             area = cv2.contourArea(contour)
-            if area < min_area:
-                continue
             rect = cv2.minAreaRect(contour)
             (_cx, _cy), (rw, rh), angle = rect
+            if mode == cv2.RETR_LIST:
+                # inner outlines are often broken, so size them by their box; whole cards only, not art boxes
+                if not (0.75 * card_area < rw * rh < 1.25 * card_area and _aspect_ok(rw, rh)):
+                    continue
+                area = rw * rh
+            elif area < min_area:
+                continue
             # touching cards merge into one blob that is not card-shaped but still splits into a grid
             if not _aspect_ok(rw, rh) and _guess_grid(rw, rh) == (1, 1):
                 continue
             box = cv2.boxPoints(rect)
             x, y, w, h = cv2.boundingRect(box.astype(np.int32))
             key = (x // 12, y // 12, w // 12, h // 12)
-            candidates.append((key, rect, (x, y, w, h), angle, area))
+            candidates.append((key, rect, (x, y, w, h), angle, area, mode == cv2.RETR_LIST))
 
     unique = {}
-    for key, rect, box, angle, area in candidates:
+    for key, rect, box, angle, area, inner in candidates:
         prev = unique.get(key)
-        if prev is None or area > prev[4]:
-            unique[key] = (key, rect, box, angle, area)
+        if prev is None or (not inner, area) > (not prev[5], prev[4]):  # same box: the outer-edge pass wins
+            unique[key] = (key, rect, box, angle, area, inner)
 
     crops = []
-    for _key, rect, _box, angle, _area in unique.values():
+    for _key, rect, _box, angle, _area, inner in unique.values():
         ordered = _order_box(cv2.boxPoints(rect))
         rw = float(np.linalg.norm(ordered[1] - ordered[0]))
         rh = float(np.linalg.norm(ordered[3] - ordered[0]))
         rows, cols = _guess_grid(rw, rh)
+        if rows * cols > 1 and rw / cols > rh / rows:
+            continue  # scanned cards are upright: a split into sideways cells is a misread blob
         quads = _grid_quads(ordered, rows, cols)
         for quad in quads:
             image = _warp_quad(page_bgr, quad)
@@ -276,11 +287,13 @@ def detect_cards(page_bgr):
                     "h": int(h),
                     "angle": float(angle),
                     "image": image,
+                    "inner": inner,
                 }
             )
 
     picked = []
-    for crop in sorted(crops, key=lambda c: c["w"] * c["h"]):
+    # inner outlines only fill gaps: a card found by its outer edge keeps its full crop
+    for crop in sorted(crops, key=lambda c: (c["inner"], c["w"] * c["h"])):
         box = (crop["x"], crop["y"], crop["w"], crop["h"])
         if any(_iou(box, (p["x"], p["y"], p["w"], p["h"])) > 0.35 for p in picked):
             continue

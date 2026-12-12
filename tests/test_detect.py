@@ -41,7 +41,19 @@ def test_detects_touching_cards_grid():
         assert abs(crop["w"] - cw) < 40 and abs(crop["h"] - ch) < 40, crop
 
 
+def test_card_inner_frame_does_not_replace_its_edge():
+    """A card's printed inner frame is also card-shaped; the crop must still follow the outer edge."""
+    page = np.full((2337, 1653, 3), 245, dtype=np.uint8)
+    cw, ch = 465, 677
+    _card_rect(page, 306, 406, cw, ch)  # mid-bucket, as on real scans
+    cv2.rectangle(page, (328, 428), (306 + cw - 22, 406 + ch - 22), (200, 200, 200), 6)  # frame inside the border
+    crops = detect_cards(page)
+    assert len(crops) == 1, crops
+    assert abs(crops[0]["w"] - cw) < 20 and abs(crops[0]["h"] - ch) < 20, crops[0]
+
+
 if __name__ == "__main__":
     test_detects_two_portrait_cards()
     test_detects_touching_cards_grid()
+    test_card_inner_frame_does_not_replace_its_edge()
     print("test_detect ok")
