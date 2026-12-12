@@ -51,7 +51,8 @@
       {% endif %}
     </div>
     <div class="summary-range" aria-label="Estimated collection value range">
-      <span class="range-row"><b>Low</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
+      <span class="range-row"><b>Market</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
+      <span class="range-row"><b>Best</b><span class="currency-value" data-usd="USD {{ collection_value.best.usd|money }}" data-eur="EUR {{ collection_value.best.eur|money }}" data-try="TRY {{ collection_value.best.try|money }}">USD {{ collection_value.best.usd|money }}</span></span>
       <span class="range-row"><b>High</b><span class="currency-value" data-usd="USD {{ collection_value.high.usd|money }}" data-eur="EUR {{ collection_value.high.eur|money }}" data-try="TRY {{ collection_value.high.try|money }}">USD {{ collection_value.high.usd|money }}</span></span>
     </div>
     {% if fx.usd_try %}

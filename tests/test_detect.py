@@ -27,6 +27,21 @@ def test_detects_two_portrait_cards():
         assert w >= 280 and h >= 400, "padding should keep the full card"
 
 
+def test_detects_touching_cards_grid():
+    """Cards touching on the glass merge into one non-card-shaped blob; it must still split into cards."""
+    page = np.full((2337, 1653, 3), 245, dtype=np.uint8)
+    # real card size at 200 dpi, 2 rows x 3 cols with no gaps between cards
+    cw, ch = 465, 677
+    for r in range(2):
+        for c in range(3):
+            _card_rect(page, 80 + c * cw, 120 + r * ch, cw, ch)
+    crops = detect_cards(page)
+    assert len(crops) == 6, f"expected 6 cards, got {len(crops)}"
+    for crop in crops:
+        assert abs(crop["w"] - cw) < 40 and abs(crop["h"] - ch) < 40, crop
+
+
 if __name__ == "__main__":
     test_detects_two_portrait_cards()
+    test_detects_touching_cards_grid()
     print("test_detect ok")

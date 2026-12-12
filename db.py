@@ -118,6 +118,37 @@ CREATE TABLE IF NOT EXISTS fx_rates (
     fetched_at TEXT NOT NULL
 );
 
+-- TCGplayer prices per printing and edition, from the tcgcsv.com daily mirror.
+CREATE TABLE IF NOT EXISTS tcgplayer_prices (
+    product_id INTEGER NOT NULL,
+    sub_type TEXT NOT NULL,
+    set_key TEXT NOT NULL,
+    rarity TEXT,
+    name TEXT,
+    url TEXT,
+    low REAL,
+    mid REAL,
+    high REAL,
+    market REAL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (product_id, sub_type)
+);
+CREATE INDEX IF NOT EXISTS idx_tcgplayer_set_key ON tcgplayer_prices(set_key);
+CREATE TABLE IF NOT EXISTS tcgplayer_price_history (
+    product_id INTEGER NOT NULL,
+    sub_type TEXT NOT NULL,
+    month TEXT NOT NULL,
+    set_key TEXT NOT NULL,
+    rarity TEXT,
+    name TEXT,
+    url TEXT,
+    low REAL,
+    mid REAL,
+    high REAL,
+    market REAL,
+    PRIMARY KEY (product_id, sub_type, month)
+);
+CREATE INDEX IF NOT EXISTS idx_tcgplayer_history_set_key ON tcgplayer_price_history(set_key);
 CREATE INDEX IF NOT EXISTS idx_printings_set_code ON printings_reference(set_code);
 CREATE INDEX IF NOT EXISTS idx_cards_passcode ON cards_reference(passcode);
 CREATE INDEX IF NOT EXISTS idx_cards_name ON cards_reference(name);
@@ -580,6 +611,19 @@ def insert_price(conn, card_id, printing_id, source, price, currency, price_usd,
            ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (card_id, printing_id, source, price, currency, price_usd, fetched_at or now_iso()),
     )
+
+
+def prune_price_history(conn):
+    """Keep only the newest price per card, printing and source so refreshes don't grow the table."""
+    return conn.execute(
+        """DELETE FROM prices WHERE id NOT IN (
+               SELECT id FROM (
+                   SELECT id, ROW_NUMBER() OVER (
+                       PARTITION BY card_reference_id, printing_reference_id, source
+                       ORDER BY fetched_at DESC, id DESC) AS rn
+                   FROM prices)
+               WHERE rn = 1)"""
+    ).rowcount
 
 
 TYPE_FAMILIES = ("Monster", "Spell", "Trap", "Token", "Unknown")

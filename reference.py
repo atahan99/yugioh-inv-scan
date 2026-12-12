@@ -18,6 +18,7 @@ from db import (
     latest_fx,
     newest_price_times,
     now_iso,
+    prune_price_history,
 )
 
 log = logging.getLogger(__name__)
@@ -288,19 +289,15 @@ def _nearby_passcode(passcode, catalog):
     return hits[0] if len(hits) == 1 else ""
 
 
-_FIRST_EDITION = re.compile(
-    r"(?:1st|first|1\s*st|[il1]st|[il1]s|[il1]t|st|[il1]|\*|1[\"'°])\s*edition",
-    re.I,
-)
-
-
 def edition_from_text(*parts):
+    """Edition from OCR text; tolerant of misreads like 'Lim1ted' or '1st Edltion'."""
     blob = " ".join(p for p in parts if p).lower()
-    if "limited edition" in blob:
+    if re.search(r"\bl[a-z1]{3,6}d\s*ed[il1]t[il1]on", blob):  # limited, limiled, lim1ted
         return "Limited Edition"
     if "unlimited" in blob:
         return "Unlimited"
-    if _FIRST_EDITION.search(blob) or re.search(r"(?:^|\n)\s*[\"'*]?\s*edition\b", blob):
+    # Cards print only "1st Edition" or "Limited Edition" there, so any other "Edition" is 1st ("1ª", "pr", "•").
+    if re.search(r"ed[il1]t[il1]on\b", blob):
         return "1st Edition"
     return "N/A"
 
@@ -656,8 +653,151 @@ def ensure_live_prices(conn, card_ids, max_age=PRICE_TTL, force=False):
         for card in cards:
             n += store_marketplace_prices(conn, card.get("id"), (card.get("card_prices") or [{}])[0], fetched)
             update_printing_set_prices(conn, card)
+        prune_price_history(conn)
         conn.commit()
     return n
+
+
+TCGCSV_URL = "https://tcgcsv.com/tcgplayer/2"  # 2 = Yu-Gi-Oh category; mirror refreshes daily
+TCGPLAYER_TTL = 24 * 3600
+EDITION_SUB_TYPES = {"1st Edition": "1st Edition", "Limited Edition": "Limited"}
+
+
+def set_key(code):
+    """LOB-EN027, LOB-E027 and LOB-027 are one printing on TCGplayer."""
+    code = (code or "").strip().upper()
+    m = re.match(r"^([A-Z0-9]+)-[A-Z]{0,2}(\d+[A-Z]?)$", code)
+    return f"{m.group(1)}-{m.group(2)}" if m else code
+
+
+def _tcgcsv(path):
+    """GET one JSON payload from the tcgcsv.com mirror of TCGplayer."""
+    r = requests.get(f"{TCGCSV_URL}{path}", timeout=60, headers=HTTP_HEADERS)
+    r.raise_for_status()
+    return r.json().get("results") or []
+
+
+def _tcgplayer_set_aliases():
+    """Owned set prefix -> TCGplayer groupIds, for sets whose group abbreviation differs (e.g. WCPS)."""
+    path = Path(__file__).resolve().parent / "reference" / "tcgplayer_set_aliases.json"
+    return json.loads(path.read_text(encoding="utf-8"))["aliases"]
+
+
+def owned_tcgplayer_groups(set_codes):
+    """TCGplayer groups (sets) that hold any of these set codes, by abbreviation or alias."""
+    prefixes = {code.split("-")[0].upper() for code in set_codes if code and "-" in code}
+    group_ids = {i for prefix, ids in _tcgplayer_set_aliases().items() if prefix in prefixes for i in ids}
+    return [
+        g for g in _tcgcsv("/groups")
+        if (g.get("abbreviation") or "").upper() in prefixes or g.get("groupId") in group_ids
+    ]
+
+
+def tcgplayer_product_info(product):
+    """(set_key, rarity, name, url) for a tcgcsv product, or None when it has no card number."""
+    ext = {e.get("name"): e.get("value") for e in product.get("extendedData") or []}
+    if not ext.get("Number"):
+        return None
+    return set_key(ext["Number"]), ext.get("Rarity"), product.get("name"), product.get("url")
+
+
+def refresh_tcgplayer_prices(conn, set_codes, force=False):
+    """Store TCGplayer low/mid/high/market for every printing and edition in the owned sets."""
+    if not force:
+        row = conn.execute("SELECT MAX(fetched_at) FROM tcgplayer_prices").fetchone()
+        if row[0] and (datetime.fromisoformat(now_iso()) - datetime.fromisoformat(row[0])).total_seconds() < TCGPLAYER_TTL:
+            return 0
+    try:
+        groups = owned_tcgplayer_groups(set_codes)
+    except Exception as exc:
+        log.warning("TCGplayer groups failed: %s", exc)
+        return 0
+    fetched = now_iso()
+    rows = []
+    for group in groups:
+        try:
+            products = {p["productId"]: p for p in _tcgcsv(f"/{group['groupId']}/products")}
+            prices = _tcgcsv(f"/{group['groupId']}/prices")
+        except Exception as exc:
+            log.warning("TCGplayer group %s failed: %s", group.get("abbreviation"), exc)
+            continue
+        for price in prices:
+            info = tcgplayer_product_info(products.get(price.get("productId")) or {})
+            if not info or not price.get("subTypeName"):
+                continue
+            rows.append((
+                price["productId"], price["subTypeName"], *info,
+                _price(price.get("lowPrice")), _price(price.get("midPrice")),
+                _price(price.get("highPrice")), _price(price.get("marketPrice")), fetched,
+            ))
+    with WRITE_LOCK, conn:
+        conn.executemany(
+            """INSERT OR REPLACE INTO tcgplayer_prices
+               (product_id, sub_type, set_key, rarity, name, url, low, mid, high, market, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            rows,
+        )
+    log.info("Stored %s TCGplayer printing prices from %s groups", len(rows), len(groups))
+    return len(rows)
+
+
+def _rarity_key(text):
+    """Rarity reduced to letters so 'Ultra Rare' and 'ultra-rare' compare equal."""
+    return re.sub(r"[^a-z]", "", (text or "").lower())
+
+
+def tcgplayer_printing_price(conn, set_code, rarity, edition):
+    """TCGplayer prices for the owned printing and edition, or None when it cannot be pinned down."""
+    if not set_code:
+        return None
+    rows = conn.execute("SELECT * FROM tcgplayer_prices WHERE set_key = ?", (set_key(set_code),)).fetchall()
+    from_history = not rows
+    if from_history:
+        # Listed on TCGplayer but priced today: fall back to the newest monthly snapshot of each product.
+        rows = conn.execute(
+            """SELECT h.*, h.month AS fetched_at FROM tcgplayer_price_history h
+               WHERE set_key = ? AND month = (SELECT MAX(month) FROM tcgplayer_price_history
+                                              WHERE product_id = h.product_id AND sub_type = h.sub_type
+                                                AND (market > 0 OR mid > 0))""",
+            (set_key(set_code),),
+        ).fetchall()
+    same_rarity = [r for r in rows if _rarity_key(r["rarity"]) == _rarity_key(rarity)]
+    if not same_rarity and len({_rarity_key(r["rarity"]) for r in rows}) > 1:
+        return None  # rarity unknown and the code has several rarities
+    rows = same_rarity or rows
+    want =EDITION_SUB_TYPES.get(edition, "Unlimited")
+    hit = [r for r in rows if r["sub_type"] == want]
+    match = "exact"
+    if len({r["product_id"] for r in hit}) != 1:
+        # Several products (rarities, or a set and its reprint) and the edition doesn't settle it: don't guess.
+        if hit or len(rows) != 1:
+            return None
+        hit, match = rows, "edition-fallback"
+    row = hit[0]
+    market = row["market"]
+    history = conn.execute(
+        """SELECT month, market FROM tcgplayer_price_history
+           WHERE product_id = ? AND sub_type = ? AND market > 0 ORDER BY month""",
+        (row["product_id"], row["sub_type"]),
+    ).fetchall()
+    peak = max(history, key=lambda h: h["market"], default=None)
+    if not market and history:
+        market, match = history[-1]["market"], f"last-sold {history[-1]['month']}"
+    if not market:
+        # No sales in this edition: its listings are stray asks (e.g. one $49 Unlimited SDMA common),
+        # so value it like the same card's other edition when that one has sold.
+        sold = [r["market"] for r in rows if r["product_id"] == row["product_id"] and r["market"]]
+        if sold:
+            market, match = min(sold), "no-sales"
+    if not (market or row["mid"]):
+        return None
+    if from_history and match in ("exact", "edition-fallback"):
+        match = f"old-listing {row['fetched_at']}"  # no sale ever recorded: last asking price only
+    return {
+        "low": row["low"], "mid": row["mid"], "high": row["high"], "market": market,
+        "sub_type": row["sub_type"], "url": row["url"], "fetched_at": row["fetched_at"], "match": match,
+        "peak": peak["market"] if peak else None, "peak_month": peak["month"] if peak else None,
+    }
 
 
 def snapshot_printing_price(conn, printing_id, card_id):
@@ -783,7 +923,8 @@ def _positive(value):
     return n if n > 0 else None
 
 
-def display_prices(price_rows, fx, printing_price=None):
+def display_prices(price_rows, fx, printing_price=None, tcg=None):
+    """Price bundle for one card: headline, Best (higher of Market/Mid), per-source detail and match flag."""
     sources = {}
     for source, row in (price_rows or {}).items():
         price = row["price"]
@@ -802,7 +943,22 @@ def display_prices(price_rows, fx, printing_price=None):
     # Owned printing's TCGplayer price beats the generic card quote when it is higher.
     printing = _positive(printing_price)
     tcg_usd = _positive((sources.get("tcgplayer") or {}).get("usd"))
-    if printing is not None and (tcg_usd is None or printing > tcg_usd):
+    best_usd = None
+    if tcg:
+        # Exact printing + edition from TCGplayer: Market is the headline, Best = max(Market, Mid).
+        tcg_usd = _positive(tcg.get("market")) or _positive(tcg.get("mid"))
+        mid = _positive(tcg.get("mid"))
+        market = _positive(tcg.get("market"))
+        # A Mid far above Market means a few stray listings, not a price a shop will pay.
+        best_usd = max(tcg_usd, mid) if mid and (not market or mid <= 2 * market) else tcg_usd
+        sources["tcgplayer"] = {
+            **convert_amount(tcg_usd, None, fx),
+            "price": tcg_usd,
+            "currency": "USD",
+            "fetched_at": tcg.get("fetched_at"),
+            **{k: tcg.get(k) for k in ("low", "mid", "high", "market", "sub_type", "url", "match", "peak", "peak_month")},
+        }
+    elif printing is not None and (tcg_usd is None or printing > tcg_usd):
         converted = convert_amount(printing, None, fx)
         sources["tcgplayer"] = {
             "price": printing,
@@ -829,6 +985,8 @@ def display_prices(price_rows, fx, printing_price=None):
         "usd": usd_stats,
         "estimate": convert_amount(usd_stats["median"], None, fx),
         "preferred": convert_amount(preferred_usd, None, fx),
+        "best": convert_amount(best_usd or preferred_usd, None, fx),
+        "match": (tcg or {}).get("match") or ("generic" if preferred_usd is not None else None),
         "low": convert_amount(preferred_usd, None, fx),
         "high": convert_amount(high_usd, None, fx),
         "fx": fx,

@@ -36,6 +36,10 @@
           <a href="{{ url_for('export_pdf', prices=0) }}" role="menuitem">PDF (no prices)</a>
           <a href="{{ url_for('export_pdf_grid', grid='7x5') }}" role="menuitem">PDF (grid 7×5)</a>
           <a href="{{ url_for('export_pdf_grid', grid='6x4') }}" role="menuitem">PDF (grid 6×4)</a>
+          <a href="{{ url_for('export_sell', fmt='pdf', basis='best') }}" role="menuitem">Sell sheet PDF (best of Market/Mid)</a>
+          <a href="{{ url_for('export_sell', fmt='pdf', basis='market') }}" role="menuitem">Sell sheet PDF (Market)</a>
+          <a href="{{ url_for('export_sell', fmt='csv', basis='best') }}" role="menuitem">Sell sheet CSV (best of Market/Mid)</a>
+          <a href="{{ url_for('export_sell', fmt='csv', basis='market') }}" role="menuitem">Sell sheet CSV (Market)</a>
         </div>
       </details>
     </nav>

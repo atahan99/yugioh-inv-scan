@@ -1,0 +1,21 @@
+{
+  "_source": "Owned set prefixes whose TCGplayer group abbreviation differs. Each groupId was verified on tcgcsv.com/tcgplayer/2/{groupId}/products: its products' extendedData Number carries the owned prefix. LE11 has no TCGplayer group.",
+  "aliases": {
+    "DPC5": [136],
+    "GSE": [200],
+    "GX06": [356],
+    "TF04": [1921],
+    "TKN3": [1322],
+    "WCPS": [351],
+    "YSD": [291]
+  },
+  "_notes": {
+    "DPC5": "group 136 'DPCT/DPC5 2011 Duelist Pack Tin': DPC5-EN001..003",
+    "GSE": "group 200 'Elemental Energy' (EEN) lists GSE-EN001",
+    "GX06": "group 356 'Yu-Gi-Oh! GX Tag Force Promotional Cards': GX06-EN001..003",
+    "TF04": "group 1921 'Yu-Gi-Oh! Video Game Promotional Cards' (VDP): TF04-EN001..003",
+    "TKN3": "group 1322 'Yu-Gi-Oh! Tokens' (TKN): TKN3-EN001..009",
+    "WCPS": "group 351 'World Championship Series': WCPS-EN601, EN700..702",
+    "YSD": "group 291 'Starter Deck 2006': YSD-EN001.."
+  }
+}

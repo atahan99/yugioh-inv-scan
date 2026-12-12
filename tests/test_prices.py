@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import collection_value
-from db import SCHEMA, insert_price, newest_price_times
+from db import SCHEMA, insert_price, latest_prices, newest_price_times, prune_price_history
 from reference import (
     display_prices,
     listed_amount,
@@ -127,10 +127,24 @@ def test_update_printing_set_prices_writes_the_matching_rarity():
     assert conn.execute("SELECT set_price FROM printings_reference WHERE id = 1").fetchone()[0] == 74.49
 
 
+def test_prune_keeps_newest_per_card_printing_and_source():
+    """Old refreshes go; the newest row per source and the printing snapshot stay."""
+    conn = _conn()
+    insert_price(conn, 1, None, "tcgplayer", 1, "USD", 1, "2020-01-01T00:00:00+00:00")
+    insert_price(conn, 1, None, "tcgplayer", 2, "USD", 2, "2021-01-01T00:00:00+00:00")
+    insert_price(conn, 1, None, "ebay", 3, "USD", 3, "2020-01-01T00:00:00+00:00")
+    insert_price(conn, 1, 7, "ygoprodeck_set", 4, "USD", 4, "2019-01-01T00:00:00+00:00")
+    assert prune_price_history(conn) == 1
+    newest = latest_prices(conn, 1, 7)
+    assert {k: r["price"] for k, r in newest.items()} == {"tcgplayer": 2, "ebay": 3, "ygoprodeck_set": 4}
+    assert prune_price_history(conn) == 0
+
+
 if __name__ == "__main__":
     test_store_and_stale()
     test_listed_amount_uses_one_source()
     test_collection_value_prefers_tcgplayer_and_keeps_the_high_quote()
     test_printing_price_raises_tcgplayer_and_fallback_uses_the_highest_quote()
     test_update_printing_set_prices_writes_the_matching_rarity()
+    test_prune_keeps_newest_per_card_printing_and_source()
     print("test_prices ok")

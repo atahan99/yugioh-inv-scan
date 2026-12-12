@@ -41,6 +41,8 @@ from reference import (
     marketplace_links,
     match_card,
     refresh_fx,
+    refresh_tcgplayer_prices,
+    tcgplayer_printing_price,
 )
 
 log = logging.getLogger(__name__)
@@ -126,6 +128,7 @@ def attach_prices(conn, rows, fx, force=False, refresh=True, market=""):
                 latest_prices(conn, row["card_reference_id"], row["printing_reference_id"]),
                 fx,
                 row["printing_price"] if "printing_price" in row.keys() else None,
+                tcgplayer_printing_price(conn, row["set_code"], row["rarity"], row["edition"]),
             )
         item["prices"] = prices
         item["listed"] = listed_amount(prices, market)
@@ -133,10 +136,23 @@ def attach_prices(conn, rows, fx, force=False, refresh=True, market=""):
     return priced, prices_as_of(conn, ids)
 
 
+def owned_set_codes(conn):
+    """Set codes in the collection, so the TCGplayer refresh only downloads sets you own."""
+    return [
+        row[0]
+        for row in conn.execute(
+            """SELECT DISTINCT COALESCE(pr.set_code, i.verified_set_code) FROM inventory i
+               LEFT JOIN printings_reference pr ON pr.id = i.printing_reference_id"""
+        )
+        if row[0]
+    ]
+
+
 def collection_value(conn, fx, market=""):
     """TCGplayer is the collection value. Low uses that price; high uses the best quote."""
     rows = conn.execute(
-        """SELECT i.card_reference_id, i.printing_reference_id, pr.set_price
+        """SELECT i.card_reference_id, i.printing_reference_id, pr.set_price, i.edition,
+                  COALESCE(pr.set_code, i.verified_set_code) AS set_code, pr.rarity
            FROM inventory i
            LEFT JOIN printings_reference pr ON pr.id = i.printing_reference_id"""
     ).fetchall()
@@ -144,22 +160,25 @@ def collection_value(conn, fx, market=""):
     totals = {
         "average": {"usd": 0.0, "eur": 0.0, "try": 0.0},
         "low": {"usd": 0.0, "eur": 0.0, "try": 0.0},
+        "best": {"usd": 0.0, "eur": 0.0, "try": 0.0},
         "high": {"usd": 0.0, "eur": 0.0, "try": 0.0},
     }
     source_totals = {"usd": 0.0, "eur": 0.0, "try": 0.0}
     priced_cards = 0
     source_priced = 0
     for row in rows:
-        key = (row["card_reference_id"], row["printing_reference_id"])
+        key = (row["card_reference_id"], row["printing_reference_id"], row["set_code"], row["edition"])
         if not key[0] and not key[1]:
             continue
         if key not in cache:
             price_view = display_prices(
-                latest_prices(conn, key[0], key[1]), fx, row["set_price"]
+                latest_prices(conn, key[0], key[1]), fx, row["set_price"],
+                tcgplayer_printing_price(conn, row["set_code"], row["rarity"], row["edition"]),
             )
             cache[key] = {
                 "average": price_view.get("preferred"),
                 "low": price_view.get("low"),
+                "best": price_view.get("best"),
                 "high": price_view.get("high"),
                 "source": listed_amount(price_view, market) if market else None,
             }
@@ -324,6 +343,7 @@ def detail(inventory_id):
         latest_prices(conn, row["card_reference_id"], row["printing_reference_id"]),
         fx["map"],
         row["printing_price"],
+        tcgplayer_printing_price(conn, row["set_code"], row["rarity"], row["edition"]),
     )
     item = dict(row)
     price_source_urls = marketplace_links(
@@ -498,6 +518,7 @@ def prices_refresh():
     if request.form.get("all"):
         ids = inventory_card_ids(get_conn())
     ensure_live_prices(get_conn(), ids, force=True)
+    refresh_tcgplayer_prices(get_conn(), owned_set_codes(get_conn()), force=bool(request.form.get("all")))
     return redirect(request.referrer or url_for("collection"))
 
 
@@ -541,14 +562,13 @@ def _pdf_columns(include_prices):
 
 
 def _pdf_textbox(page, box, text, fontsize=8, align=0, color=(0.1, 0.12, 0.16)):
-    page.insert_textbox(
-        pymupdf.Rect(*box),
-        str(text or "—"),
-        fontsize=fontsize,
-        fontname="helv",
-        color=color,
-        align=align,
-    )
+    rect = pymupdf.Rect(*box)
+    text = str(text or "—")
+    if page.insert_textbox(rect, text, fontsize=fontsize, fontname="helv", color=color, align=align) < 0:
+        # Too long for the box: insert_textbox draws nothing, so write one clipped line instead.
+        while len(text) > 1 and pymupdf.get_text_length(text, "helv", fontsize) > rect.width:
+            text = text[:-2] + "…"
+        page.insert_text((rect.x0, rect.y0 + fontsize), text, fontsize=fontsize, fontname="helv", color=color)
 
 
 def write_collection_pdf(dest, items, include_prices=True):
@@ -640,6 +660,146 @@ def write_collection_pdf(dest, items, include_prices=True):
         )
     doc.save(dest)
     doc.close()
+
+
+SELL_BASES = {"market": "TCGplayer Market", "best": "Best of TCGplayer Market / Mid"}
+MATCH_LABELS = {"exact": "Exact", "edition-fallback": "Edition?", "generic": "Generic", "thin": "Thin mkt", "no-sales": "No sales",
+                "last-sold": "Last sold", "old-listing": "Old ask"}
+
+
+def match_label(match, with_month=True):
+    """'last-sold 2025-03' -> 'Last sold 2025-03'; the PDF drops the month to fit its column."""
+    kind, _, month = (match or "").partition(" ")
+    label = MATCH_LABELS.get(kind, kind)
+    return f"{label} {month}" if month and with_month else label
+
+
+def sell_lines(items, basis="best", usd_try=None):
+    """One line per printing + edition with quantity, most valuable first."""
+    lines = {}
+    for item in items:
+        name = item.get("card_name") or item.get("ocr_name") or "Unknown"
+        key = (name, item.get("set_code") or item.get("ocr_set_code") or "", item.get("rarity") or "", item.get("edition") or "")
+        if key not in lines:
+            prices = item.get("prices") or {}
+            tcg = (prices.get("sources") or {}).get("tcgplayer") or {}
+            unit = (prices.get("best" if basis == "best" else "preferred") or {}).get("usd")
+            lines[key] = {
+                # N/A = no stamp under the artwork, i.e. Unlimited (checked with scripts/verify_with_vision_model.py).
+                "qty": 0, "name": key[0], "set_code": key[1], "rarity": key[2],
+                "edition": "Unlimited" if key[3] in ("N/A", "unknown") else key[3],
+                "low": tcg.get("low"), "market": tcg.get("market") or tcg.get("usd"), "mid": tcg.get("mid"),
+                "high": tcg.get("high"), "peak": tcg.get("peak"), "peak_month": tcg.get("peak_month") or "",
+                "unit": unit, "match": prices.get("match") or "none",
+                "url": tcg.get("url") or "", "ids": [],
+            }
+        lines[key]["qty"] += 1
+        lines[key]["ids"].append(item.get("card_uid") or "")
+    out = list(lines.values())
+    for line in out:
+        if (line["unit"] or 0) >= 2 and line["low"] and line["unit"] > 5 * line["low"]:
+            line["match"] = "thin"  # price far above the lowest listing: few sales, check before quoting
+        line["total"] = line["unit"] * line["qty"] if line["unit"] is not None else None
+        line["total_try"] = line["total"] * usd_try if line["total"] is not None and usd_try else None
+    out.sort(key=lambda line: (-(line["total"] or 0), line["name"]))
+    return out
+
+
+def write_sell_csv(dest, lines, basis):
+    """Write the sell sheet as CSV, one row per grouped line, with TCGplayer links."""
+    fields = [
+        "Qty", "Card Name", "Set Code", "Rarity", "Edition", "Condition",
+        "TCG Low", "TCG Market", "TCG Mid", "TCG High", "Peak Market", "Peak Month", f"Unit ({SELL_BASES[basis]})",
+        "Line Total USD", "Line Total TRY", "Price Match", "TCGplayer URL", "Inventory IDs",
+    ]
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    r = lambda v: round(v, 2) if v is not None else ""
+    with dest.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(fields)
+        for line in lines:
+            writer.writerow([
+                line["qty"], line["name"], line["set_code"], line["rarity"], line["edition"], "NM (assumed)",
+                r(line["low"]), r(line["market"]), r(line["mid"]), r(line["high"]), r(line["peak"]), line["peak_month"],
+                r(line["unit"]), r(line["total"]), r(line["total_try"]), match_label(line["match"]),
+                line["url"], " ".join(line["ids"]),
+            ])
+
+
+def write_sell_pdf(dest, lines, basis, fx):
+    """Write the sell sheet as a landscape A4 PDF with totals up top and clickable card names."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h, row_h = PDF_PAGE_H, PDF_PAGE_W, 15  # landscape A4
+    specs = [("qty", "Qty", 22, 2), ("name", "Card", 122, 0), ("set_code", "Set", 64, 0), ("rarity", "Rarity", 70, 0),
+             ("edition", "Edition", 54, 0), ("low", "Low", 42, 2), ("market", "Market", 46, 2), ("mid", "Mid", 42, 2),
+             ("high", "High", 46, 2), ("peak", "Peak", 46, 2), ("unit", "Unit", 46, 2), ("total", "Line USD", 54, 2),
+             ("total_try", "Line TRY", 62, 2), ("match", "Match", 44, 2)]  # fits the 786pt between margins
+    cols, x = {}, PDF_MARGIN
+    for key, label, width, align in specs:
+        cols[key] = (x, x + width, label, align)
+        x += width + 2
+    usd_try = fx.get("usd_try")
+    total = sum(line["total"] or 0 for line in lines)
+    cards = sum(line["qty"] for line in lines)
+    bulk = sum(line["total"] or 0 for line in lines if (line["unit"] or 0) < 1)
+    unpriced = sum(line["qty"] for line in lines if line["unit"] is None)
+    generic = sum(line["qty"] for line in lines if line["match"] == "generic")
+    summary = (
+        f"{cards} cards · {len(lines)} lines · basis: {SELL_BASES[basis]} · total USD {money(total)}"
+        + (f" / TRY {money(total * usd_try)} (USD/TRY {usd_try:.2f})" if usd_try else "")
+        + f" · under $1 each: USD {money(bulk)} · generic price: {generic} · unpriced: {unpriced}"
+    )
+    per_page = int((page_h - PDF_BAR_H - 70) // row_h)
+    page_count = max(math.ceil(len(lines) / per_page), 1)
+    muted = (0.4, 0.45, 0.5)
+    doc = pymupdf.open()
+    for page_i in range(page_count):
+        page = doc.new_page(width=page_w, height=page_h)
+        page.draw_rect(pymupdf.Rect(0, 0, page_w, PDF_BAR_H), color=PDF_SLATE, fill=PDF_SLATE)
+        page.insert_text((PDF_MARGIN, 22), "Yu-Gi-Oh Sell Sheet", fontsize=12, fontname="helv", color=(0.97, 0.98, 0.99))
+        page.insert_text((PDF_MARGIN + 140, 22), "TCGplayer prices per printing and edition · condition assumed Near Mint",
+                         fontsize=8, fontname="helv", color=(0.72, 0.78, 0.84))
+        y = PDF_BAR_H + 8
+        _pdf_textbox(page, (PDF_MARGIN, y, page_w - PDF_MARGIN, y + 12), summary, fontsize=7, color=muted)
+        y += 16
+        for key, (x0, x1, label, align) in cols.items():
+            _pdf_textbox(page, (x0, y, x1, y + 11), label, fontsize=7, align=align, color=muted)
+        y += 13
+        for line in lines[page_i * per_page:(page_i + 1) * per_page]:
+            for key, (x0, x1, _label, align) in cols.items():
+                value = line[key]
+                if key == "match":
+                    value = match_label(value, with_month=False)
+                elif isinstance(value, float):
+                    value = money(value)
+                _pdf_textbox(page, (x0, y + 2, x1, y + row_h), value if value not in (None, "") else "-", fontsize=7, align=align)
+            if line["url"]:
+                x0, x1 = cols["name"][:2]
+                page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(x0, y, x1, y + row_h), "uri": line["url"]})
+            page.draw_line(pymupdf.Point(PDF_MARGIN, y + row_h), pymupdf.Point(page_w - PDF_MARGIN, y + row_h),
+                           color=(0.88, 0.86, 0.82), width=0.3)
+            y += row_h
+        page.insert_text((page_w - PDF_MARGIN - 40, page_h - 14), f"{page_i + 1} / {page_count}", fontsize=8, fontname="helv", color=muted)
+    doc.save(dest)
+    doc.close()
+
+
+@app.route("/export-sell.<fmt>")
+def export_sell(fmt):
+    """Download the sell sheet (csv or pdf); ?basis=best|market picks the unit price."""
+    if fmt not in ("csv", "pdf"):
+        abort(404)
+    basis = request.args.get("basis") if request.args.get("basis") in SELL_BASES else "best"
+    items, fx = load_export_items()
+    lines = sell_lines(items, basis, fx["usd_try"])
+    dest = EXPORTS_DIR / f"sell-sheet-{basis}.{fmt}"
+    if fmt == "csv":
+        write_sell_csv(dest, lines, basis)
+    else:
+        write_sell_pdf(dest, lines, basis, fx)
+    return send_file(dest, as_attachment=True, download_name=dest.name)
 
 
 def write_collection_grid_pdf(dest, items, cols=7, rows=5):
@@ -890,7 +1050,8 @@ def main():
         conn = db.connect()
         init_db(conn)
         n = ensure_live_prices(conn, inventory_card_ids(conn), force=True)
-        print({"updated": n})
+        tcg = refresh_tcgplayer_prices(conn, owned_set_codes(conn), force=True)
+        print({"updated": n, "tcgplayer_printings": tcg})
         conn.close()
         return
     if args.cmd == "fill-gaps":

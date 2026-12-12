@@ -221,6 +221,10 @@ def test_edition_from_garbled_ocr():
     assert edition_from_text('1" Edition') == "1st Edition"
     assert edition_from_text("* Edition") == "1st Edition"
     assert edition_from_text("SUPERVISE\nEdition\nEquip only") == "1st Edition"
+    for garbled in ("1ª Edition", "pr Edition", "15º Edition", "• Edition", "T% Edition", "s Edit1on"):
+        assert edition_from_text(garbled) == "1st Edition", garbled
+    assert edition_from_text("Lim1ted Edition") == "Limited Edition"
+    assert edition_from_text("Limiled Edition") == "Limited Edition"
     assert edition_from_text("Limited Edition") == "Limited Edition"
     assert edition_from_text("Unlimited") == "Unlimited"
     assert edition_from_text("no stamp here") == "N/A"

@@ -36,3 +36,4 @@ htmlcov/
 .impeccable/
 PRODUCT.md
 DESIGN.md
+.claude/launch.json

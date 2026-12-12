@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -43,7 +44,9 @@ CARD_ASPECT = 59 / 86
 ASPECT_SLOP = 0.16
 PAD = 0.04
 PAGE_WORKERS = 4
-OCR_WORKERS = 8
+# Vision deadlocked in its internal semaphore with 8 concurrent requests
+OCR_WORKERS = 3
+VISION_TIMEOUT = 60
 OLMOCR_WORKERS = 2
 IMAGE_WORKERS = 4
 THUMB_WIDTH = 200
@@ -217,6 +220,7 @@ def _warp_quad(page_bgr, quad, pad=PAD):
 
 
 def detect_cards(page_bgr):
+    """Find card-shaped regions on a scanned page and return warped crops with their page boxes."""
     gray = cv2.cvtColor(page_bgr, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
     page_area = page_bgr.shape[0] * page_bgr.shape[1]
@@ -236,7 +240,8 @@ def detect_cards(page_bgr):
                 continue
             rect = cv2.minAreaRect(contour)
             (_cx, _cy), (rw, rh), angle = rect
-            if not _aspect_ok(rw, rh):
+            # touching cards merge into one blob that is not card-shaped but still splits into a grid
+            if not _aspect_ok(rw, rh) and _guess_grid(rw, rh) == (1, 1):
                 continue
             box = cv2.boxPoints(rect)
             x, y, w, h = cv2.boundingRect(box.astype(np.int32))
@@ -479,12 +484,30 @@ def parse_olmocr_response(text):
     if "natural_text" in data and not any(data.get(k) for k in ("name", "set_code", "passcode")):
         return parse_ocr_fields(data.get("natural_text") or "", {"raw_text": raw})
     merged = parse_ocr_fields(data.get("raw_text") or raw, data)
+    # olmOCR fills edition_text with "1st Edition" for unstamped cards; trust it only when its own
+    # transcription shows an edition line (Gemma and a by-eye check found 100+ false 1st Editions).
+    if merged.get("edition_text") and not re.search(r"ed[il1]t[il1]on", data.get("raw_text") or "", re.I):
+        merged["edition_text"] = ""
     merged["status"] = "ok"
     merged["raw_response"] = raw
     return merged
 
 
 def vision_ocr(image_path):
+    """Apple Vision OCR with a timeout; a hung or failed read returns None."""
+    box = {}
+    worker = threading.Thread(target=lambda: box.update(lines=_vision_ocr_now(image_path)), daemon=True)
+    worker.start()
+    # shortcut: a hung Vision call leaks its daemon thread; move Vision to a killable subprocess if hangs recur.
+    worker.join(VISION_TIMEOUT)
+    if worker.is_alive():
+        log.warning("Vision timed out on %s", image_path)
+        return None
+    return box.get("lines")
+
+
+def _vision_ocr_now(image_path):
+    """Run one VNRecognizeTextRequest on the image and return its text lines."""
     try:
         import Vision
         from Foundation import NSURL

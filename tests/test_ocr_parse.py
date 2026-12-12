@@ -91,6 +91,13 @@ def test_model_split_collector_suffix():
         assert fields["set_code"] == "SDMA"
 
 
+def test_olmocr_edition_needs_evidence():
+    invented = '{"name":"Short Circuit","set_code":"ABPF-EN065","edition_text":"1st Edition","raw_text":"Activate only if you control 3 or more Batteryman monsters."}'
+    assert parse_olmocr_response(invented)["edition_text"] == ""
+    seen = '{"name":"Short Circuit","set_code":"ABPF-EN065","edition_text":"1st Edition","raw_text":"SHORT CIRCUIT\\n1st Edition ABPF-EN065"}'
+    assert parse_olmocr_response(seen)["edition_text"] == "1st Edition"
+
+
 def test_olmocr_strict_json():
     raw = '{"name":"Blue-Eyes White Dragon","set_code":"LOB-001","passcode":"89631139","edition_text":"","rarity_text":"Ultra Rare","type_text":"Dragon","attribute":"LIGHT","atk":3000,"def":2500,"description":"This legendary dragon","raw_text":"Blue-Eyes"}'
     fields = parse_olmocr_response(raw)
