@@ -667,6 +667,13 @@ MATCH_LABELS = {"exact": "Exact", "edition-fallback": "Edition?", "generic": "Ge
                 "last-sold": "Last sold", "old-listing": "Old ask"}
 
 
+def csv_cell(value):
+    """Quote text a spreadsheet would run as a formula (=, +, -, @), so a card name can't execute in Excel."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 def match_label(match, with_month=True):
     """'last-sold 2025-03' -> 'Last sold 2025-03'; the PDF drops the month to fit its column."""
     kind, _, month = (match or "").partition(" ")
@@ -691,7 +698,9 @@ def sell_lines(items, basis="best", usd_try=None):
                 "low": tcg.get("low"), "market": tcg.get("market") or tcg.get("usd"), "mid": tcg.get("mid"),
                 "high": tcg.get("high"), "peak": tcg.get("peak"), "peak_month": tcg.get("peak_month") or "",
                 "unit": unit, "match": prices.get("match") or "none",
-                "url": tcg.get("url") or "", "ids": [],
+                # only link to TCGplayer itself: the URL comes from a third-party mirror and lands in the PDF
+                "url": url if (url := tcg.get("url") or "").startswith("https://www.tcgplayer.com/") else "",
+                "ids": [],
             }
         lines[key]["qty"] += 1
         lines[key]["ids"].append(item.get("card_uid") or "")
@@ -719,12 +728,12 @@ def write_sell_csv(dest, lines, basis):
         writer = csv.writer(f)
         writer.writerow(fields)
         for line in lines:
-            writer.writerow([
+            writer.writerow([csv_cell(v) for v in [
                 line["qty"], line["name"], line["set_code"], line["rarity"], line["edition"], "NM (assumed)",
                 r(line["low"]), r(line["market"]), r(line["mid"]), r(line["high"]), r(line["peak"]), line["peak_month"],
                 r(line["unit"]), r(line["total"]), r(line["total_try"]), match_label(line["match"]),
                 line["url"], " ".join(line["ids"]),
-            ])
+            ]])
 
 
 def write_sell_pdf(dest, lines, basis, fx):
@@ -940,8 +949,7 @@ def export_csv():
             estimate = (item.get("prices") or {}).get("estimate") or {}
             usd = (item.get("prices") or {}).get("usd") or {}
             last_update = max((s.get("fetched_at") or "" for s in sources.values()), default="")
-            writer.writerow(
-                {
+            writer.writerow({k: csv_cell(v) for k, v in {
                     "Inventory ID": item["card_uid"],
                     "Card Name": item.get("card_name") or item.get("ocr_name") or "",
                     "Passcode": item.get("card_passcode") or item.get("ocr_passcode") or "",
@@ -973,7 +981,7 @@ def export_csv():
                     "Last Price Update": last_update,
                     "USD/TRY Rate": fx["usd_try"],
                     "Rate Fetched At": fx["fetched_at"],
-                }
+                }.items()}
             )
     return send_file(dest, as_attachment=True, download_name="collection.csv")
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import sell_lines
+from app import csv_cell, sell_lines
 from db import SCHEMA
 import reference
 from reference import display_prices, refresh_tcgplayer_prices, set_key, tcgplayer_printing_price
@@ -144,6 +144,21 @@ def test_history_only_product_is_old_listing():
     _history(conn, [(9, "Limited", "2024-03", "WCPS-701", "Ultra Rare", 600.0, 600.0, 600.0, None)])
     hit = tcgplayer_printing_price(conn, "WCPS-EN701", "Ultra Rare", "Limited Edition")
     assert hit["mid"] == 600.0 and hit["market"] is None and hit["match"] == "old-listing 2024-03"
+
+
+
+def test_csv_cells_cannot_run_formulas():
+    assert csv_cell("=HYPERLINK(\"http://x\")") == "'=HYPERLINK(\"http://x\")"
+    assert csv_cell("@SUM(A1)") == "'@SUM(A1)" and csv_cell("-1+2") == "'-1+2"
+    assert csv_cell("Dark Magician") == "Dark Magician" and csv_cell(-1.5) == -1.5 and csv_cell(None) is None
+
+
+def test_sell_lines_drop_non_tcgplayer_links():
+    item = {"card_name": "X", "set_code": "AAA-EN001", "rarity": "Rare", "edition": "N/A", "card_uid": "1",
+            "prices": {"preferred": {"usd": 1.0}, "sources": {"tcgplayer": {"url": "javascript:alert(1)"}}}}
+    assert sell_lines([item])[0]["url"] == ""
+    item["prices"]["sources"]["tcgplayer"]["url"] = "https://www.tcgplayer.com/product/1"
+    assert sell_lines([item])[0]["url"] == "https://www.tcgplayer.com/product/1"
 
 
 if __name__ == "__main__":
