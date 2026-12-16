@@ -206,6 +206,7 @@ main { padding: 1.25rem 1.5rem 3rem; }
 
 .summary-stat {
   display: grid;
+  align-content: start;
   gap: 0.2rem;
   padding: 1rem 1.1rem;
   background: var(--bg-raised);
@@ -229,7 +230,23 @@ main { padding: 1.25rem 1.5rem 3rem; }
 
 .summary-value strong { color: #86efac; }
 .summary-note { color: var(--muted); font-size: 12px; }
-.type-breakdown { line-height: 1.45; }
+.type-families,
+.monster-types { display: grid; margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.type-families dt,
+.monster-types dt { color: var(--muted); }
+.type-families dd,
+.monster-types dd { margin: 0; color: var(--ink); font-weight: 600; }
+.type-families {
+  grid-template-columns: repeat(auto-fit, minmax(4rem, 1fr));
+  gap: 0.5rem;
+  padding: 0.55rem 0;
+  margin: 0.35rem 0;
+  border: solid var(--line);
+  border-width: 1px 0;
+}
+.type-families dd { font-size: 16px; }
+.monster-types { grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); gap: 0.2rem 1.25rem; }
+.monster-types > div { display: flex; justify-content: space-between; gap: 0.5rem; }
 
 .summary-amounts { display: grid; gap: 0.2rem; }
 .summary-amounts > div { display: grid; gap: 0.2rem; }

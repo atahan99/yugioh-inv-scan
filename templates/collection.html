@@ -8,14 +8,15 @@
     <strong>{{ counts.total or 0 }}</strong>
     <span class="summary-note">{{ counts.confirmed or 0 }} confirmed · {{ counts.needs_review or 0 }} review · {{ counts.unidentified or 0 }} unidentified</span>
     {% if counts.type_families %}
-    <span class="summary-note type-breakdown" aria-label="Cards by type">
-      {% for name, n in counts.type_families %}{{ name }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
-    </span>
+    <dl class="type-families" aria-label="Cards by type">
+      {% for name, n in counts.type_families %}<div><dt>{{ name }}</dt><dd>{{ n }}</dd></div>{% endfor %}
+    </dl>
     {% endif %}
-    {% if counts.types %}
-    <span class="summary-note type-breakdown" aria-label="Cards per card type">
-      {% for name, n in counts.types %}{{ name }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
-    </span>
+    {% if counts.monster_types %}
+    <span class="summary-label">Monster types</span>
+    <dl class="monster-types" aria-label="Monsters by type">
+      {% for name, n in counts.monster_types %}<div><dt>{{ name }}</dt><dd>{{ n }}</dd></div>{% endfor %}
+    </dl>
     {% endif %}
   </div>
   <div class="summary-stat summary-value{% if public_preview %} public-preview{% endif %}">

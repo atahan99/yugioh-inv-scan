@@ -660,14 +660,16 @@ def counts(conn):
            GROUP BY 1
            ORDER BY n DESC, card_type COLLATE NOCASE"""
     ).fetchall()
-    types = []
+    monster_types = []
     families = {name: 0 for name in TYPE_FAMILIES}
     for type_row in type_rows:
         raw = type_row["card_type"] or ""
         n = type_row["n"]
-        types.append((raw or "Unknown", n))
-        families[type_family(raw)] += n
+        family = type_family(raw)
+        families[family] += n
+        if family == "Monster":
+            monster_types.append((raw.removesuffix(" Monster"), n))
     out = dict(row)
-    out["types"] = types
+    out["monster_types"] = monster_types
     out["type_families"] = [(name, families[name]) for name in TYPE_FAMILIES if families[name]]
     return out

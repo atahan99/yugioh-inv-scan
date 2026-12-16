@@ -2,7 +2,15 @@
 
 Local Flask + SQLite inventory from scanned Yu-Gi-Oh! card PDFs. Detects cards (OpenCV + PyMuPDF), reads them with Apple Vision (optional LM Studio olmOCR retry), matches the YGOPRODeck catalog, prices each printing from TCGplayer, and reviews uncertain hits in the browser.
 
-![Value-hidden inventory preview](docs/inventory-preview.png)
+![Searching the collection, switching to the grid, opening a card and picking export currencies](docs/demo.gif)
+
+| Collection | Grid view |
+|---|---|
+| ![Collection totals by card type, filters and card table](docs/collection.png) | ![Grid of scanned Synchro Monsters](docs/grid.jpg) |
+| **Review: your scan beside the catalog card** | **Export menu** |
+| ![Review page comparing a scan with the catalog card](docs/review.jpg) | ![Export menu with the currency picker](docs/export.png) |
+
+Prices are hidden in these images with the app's hide-prices button.
 
 > This is an independent fan project. It is not affiliated with or endorsed by Konami, Yu-Gi-Oh!, YGOPRODeck, or any marketplace referenced by the app.
 
