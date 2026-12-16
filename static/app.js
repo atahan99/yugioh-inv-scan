@@ -28,7 +28,7 @@ const handleRowClick = (event) => {
 const CURRENCY_STORAGE_KEY = "yugioh-collection-currency"
 
 const setCollectionCurrency = (currency) => {
-  if (!["usd", "eur", "try"].includes(currency)) {
+  if (!document.querySelector(`.currency-switch [data-currency="${CSS.escape(currency)}"]`)) {
     currency = "usd"
   }
   for (const value of document.querySelectorAll(".currency-value")) {
@@ -54,6 +54,27 @@ const handleCurrencySwitch = (event) => {
   const button = event.target.closest(".currency-switch [data-currency]")
   if (button) {
     setCollectionCurrency(button.dataset.currency)
+  }
+}
+
+const EXPORT_CURRENCY_KEY = "yugioh-export-currencies"
+const exportCurrencies = [...document.querySelectorAll(".export-currencies input")]
+
+const syncExportCurrencies = () => {
+  const chosen = exportCurrencies.filter((box) => box.checked).map((box) => box.value)
+  for (const box of exportCurrencies) {
+    // Two at most, one at least.
+    box.disabled = box.checked ? chosen.length === 1 : chosen.length >= 2
+  }
+  for (const link of document.querySelectorAll(".export-menu-list a")) {
+    const url = new URL(link.href)
+    url.searchParams.set("cur", chosen.join(","))
+    link.href = url
+  }
+  try {
+    localStorage.setItem(EXPORT_CURRENCY_KEY, chosen.join(","))
+  } catch (_error) {
+    // The picker still works when browser storage is unavailable.
   }
 }
 
@@ -112,6 +133,20 @@ document.addEventListener("click", handleCurrencySwitch)
 document.addEventListener("click", handleExportMenu)
 document.addEventListener("click", handleZoom)
 document.addEventListener("click", handlePriceToggle)
+
+if (exportCurrencies.length) {
+  try {
+    const saved = (localStorage.getItem(EXPORT_CURRENCY_KEY) || "").split(",")
+    const known = exportCurrencies.filter((box) => saved.includes(box.value)).slice(0, 2)
+    if (known.length) {
+      exportCurrencies.forEach((box) => { box.checked = known.includes(box) })
+    }
+  } catch (_error) {
+    // Keep the server-rendered defaults.
+  }
+  exportCurrencies.forEach((box) => box.addEventListener("change", syncExportCurrencies))
+  syncExportCurrencies()
+}
 
 const currencySwitch = document.querySelector(".currency-switch")
 if (currencySwitch) {

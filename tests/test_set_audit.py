@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flask import render_template
 
-from app import app, export_csv
+from app import app, export_csv, export_currencies, export_simple
 from db import SCHEMA, apply_match, connect, init_db, review_queue, get_inventory_detail, list_inventory, upsert_ocr
 
 
@@ -150,12 +150,28 @@ def test_verified_scan_code_is_not_an_invented_printing():
         html = render_template('review.html', items=[item], fx={}, job={'running': False}, counts={'needs_review': 1})
     assert 'TF04-EN001' in html and 'Set unresolved' not in html
     assert 'Set not in catalog' in html and 'Verification needed' in html
-    with tempfile.TemporaryDirectory() as directory, app.test_request_context('/export.csv?prices=0'), patch('app.EXPORTS_DIR', Path(directory)), patch('app.load_export_items', return_value=([item], {'usd_try': None, 'fetched_at': None})):
+    with tempfile.TemporaryDirectory() as directory, app.test_request_context('/export.csv?prices=0'), patch('app.EXPORTS_DIR', Path(directory)), patch('app.load_export_items', return_value=([item], {'map': {}, 'fetched_at': None})):
         response = export_csv()
         response.direct_passthrough = False
         exported = next(csv.DictReader(io.StringIO(response.get_data(as_text=True))))
         assert exported['Set Code'] == 'TF04-EN001' and exported['Rarity'] == ''
         response.close()
+    simple = [
+        {'card_name': '=Card', 'rarity': 'Rare', 'edition': 'N/A', 'card_type': 'Spell Card', 'prices': {'preferred': {'usd': 1.234, 'try': 63.189}}},
+        {'ocr_name': 'Unpriced', 'edition': '1st Edition', 'prices': {}},
+    ]
+    with tempfile.TemporaryDirectory() as directory, app.test_request_context('/export-simple.csv'), patch('app.EXPORTS_DIR', Path(directory)), patch('app.load_export_items', return_value=(simple, {})):
+        response = export_simple('csv')
+        response.direct_passthrough = False
+        assert list(csv.reader(io.StringIO(response.get_data(as_text=True)))) == [
+            ['Card Name', 'Rarity', 'Edition', 'Type', 'USD Price', 'TRY Price'],
+            ["'=Card", 'Rare', 'Unlimited', 'Spell Card', '1.23', '63.19'],
+            ['Unpriced', '', '1st Edition', '', '', ''],
+        ]
+        response.close()
+    for query, expected in [('', ['usd', 'try']), ('gbp', ['gbp']), ('cad,eur', ['eur', 'cad']), ('usd,eur,gbp', ['usd', 'eur']), ('nope', ['usd', 'try'])]:
+        with app.test_request_context(f'/export-simple.csv?cur={query}'):
+            assert export_currencies() == expected
     conn.executemany("INSERT INTO printings_reference(card_id,set_code,rarity) VALUES(?,?,?)", [
         (1, 'TF04-EN001', 'Ultra Rare'), (1, 'TF04-EN001', 'Super Rare'),
         (1, 'TF04-EN001', 'Super Rare'), (2, 'TF04-EN001', 'Common'),

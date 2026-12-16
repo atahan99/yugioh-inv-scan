@@ -6,7 +6,7 @@
   Collection
 </a>
 <h1 class="card-name">{{ item.card_name or item.ocr_name or item.card_uid }}</h1>
-<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }}{% if public_preview %} · Price Private{% else %} · USD {{ prices.preferred.usd|money }} · EUR {{ prices.preferred.eur|money }} · TRY {{ prices.preferred.try|money }}{% endif %}</p>
+<p class="meta">{{ item.card_uid }} · {{ item.source_pdf }} page {{ item.source_page }} · {{ item.review_status }}{% if public_preview %} · Price Private{% else %} · {% for code in currencies %}{{ prices.preferred|cash(code) }}{{ ' · ' if not loop.last }}{% endfor %}{% endif %}</p>
 
 <div class="pair">
   <figure>
@@ -116,7 +116,7 @@
   {% if public_preview %}
   <p class="lede">Private</p>
   {% else %}
-  <p class="lede">Prices are YGOPRODeck marketplace snapshots. TCGplayer uses this printing’s price when that is higher. TCGplayer USD {{ prices.preferred.usd|money }} · EUR {{ prices.preferred.eur|money }} · TRY {{ prices.preferred.try|money }} (USD/TRY {{ fx.usd_try|money(4) }})</p>
+  <p class="lede">Prices are YGOPRODeck marketplace snapshots. TCGplayer uses this printing’s price when that is higher. TCGplayer {% for code in currencies %}{{ prices.preferred|cash(code) }}{{ ' · ' if not loop.last }}{% endfor %} (USD/TRY {{ fx.usd_try|money(4) }})</p>
   <form class="inline" method="post" action="{{ url_for('prices_refresh') }}">
     <input type="hidden" name="ids" value="{{ item.card_reference_id or '' }}">
     <button type="submit">Refresh prices</button>
@@ -124,7 +124,7 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Source</th><th class="num">Native</th><th class="num">USD</th><th class="num">EUR</th><th class="num">TRY</th></tr>
+        <tr><th>Source</th><th class="num">Native</th>{% for code in currencies %}<th class="num">{{ code|upper }}</th>{% endfor %}</tr>
       </thead>
       <tbody>
         {% for source, label in price_source_labels.items() %}
@@ -138,16 +138,16 @@
                 {{ label }}
               {% endif %}
             </td>
-            <td class="num">{% if row %}{{ row.price|money }} {{ row.currency }}{% else %}—{% endif %}</td>
-            <td class="num">{{ row.usd|money if row else "—" }}</td>
-            <td class="num">{{ row.eur|money if row else "—" }}</td>
-            <td class="num">{{ row.try|money if row else "—" }}</td>
+            <td class="num">{% if row %}{{ currencies[row.currency|lower] }}{{ row.price|money }}{% else %}—{% endif %}</td>
+            {% for code in currencies %}
+            <td class="num">{{ row|cash(code) }}</td>
+            {% endfor %}
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="meta">USD min/avg/median: {{ prices.usd.min|money }} / {{ prices.usd.avg|money }} / {{ prices.usd.median|money }}</p>
+  <p class="meta">USD min/avg/median: ${{ prices.usd.min|money }} / ${{ prices.usd.avg|money }} / ${{ prices.usd.median|money }}</p>
   {% endif %}
 </section>
 {% endblock %}

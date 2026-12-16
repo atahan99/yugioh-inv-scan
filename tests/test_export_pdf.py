@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pymupdf
 
-from app import write_collection_grid_pdf, write_collection_pdf
+from app import write_collection_grid_pdf, write_collection_pdf, write_simple_pdf
 
 
 def _item(tmp, **overrides):
@@ -101,7 +101,22 @@ def test_pdf_grid_6x4():
     doc.close()
 
 
+def test_simple_pdf_is_dense_and_merges_duplicates():
+    dest = Path(tempfile.mkdtemp()) / "simple.pdf"
+    price = {"preferred": {"usd": 1.234, "try": 63.189}}
+    items = [{"card_name": f"Card {i}", "edition": "1st Edition", "card_type": "Effect Monster", "prices": price} for i in range(181)]
+    items += [{"card_name": "Twin", "rarity": "Ultra Rare", "edition": "N/A", "card_type": "Spell Card", "prices": {}}] * 2
+    write_simple_pdf(dest, items)
+    with pymupdf.open(dest) as doc:
+        assert len(doc) == 2
+        text = "".join(page.get_text() for page in doc)
+    assert text.count("Twin") == 1 and "2x" in text and "Unl\n" in text and "Spell\n" in text
+    assert "183 cards" in text and "182 lines" in text and "1.23" in text and "63.19" in text
+    assert all(f"Card {i}\n" in text for i in range(181))
+
+
 if __name__ == "__main__":
+    test_simple_pdf_is_dense_and_merges_duplicates()
     test_pdf_includes_image_and_omits_source()
     test_pdf_without_prices()
     test_pdf_grid_is_7x5_without_prices()

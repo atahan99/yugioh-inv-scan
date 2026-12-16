@@ -24,7 +24,9 @@ from db import (
 log = logging.getLogger(__name__)
 
 YGOPRODECK_URL = "https://db.ygoprodeck.com/api/v7/cardinfo.php"
-FRANKFURTER_URL = "https://api.frankfurter.app/latest?from=USD&to=TRY,EUR"
+CURRENCIES = {"usd": "$", "eur": "€", "gbp": "£", "cad": "C$", "try": "₺"}  # display order
+FX_QUOTES = [code.upper() for code in CURRENCIES if code != "usd"]
+FRANKFURTER_URL = f"https://api.frankfurter.app/latest?from=USD&to={','.join(FX_QUOTES)}"
 OPENER_URL = "https://open.er-api.com/v6/latest/USD"
 
 CONFUSIONS = str.maketrans("OILSB", "01158")
@@ -863,7 +865,7 @@ def refresh_fx(conn):
             log.warning("Fallback FX failed: %s", exc2)
             return latest_fx(conn)
     fetched = now_iso()
-    for quote in ("TRY", "EUR"):
+    for quote in FX_QUOTES:
         if quote in rates:
             insert_fx(conn, "USD", quote, float(rates[quote]), fetched)
     conn.commit()
@@ -877,7 +879,7 @@ def ensure_fx(conn, max_age_seconds=3600):
         try:
             fetched = datetime.fromisoformat(usd_try["fetched_at"])
             now = datetime.fromisoformat(now_iso())
-            if (now - fetched).total_seconds() < max_age_seconds and "USD/EUR" in current:
+            if (now - fetched).total_seconds() < max_age_seconds and all(f"USD/{quote}" in current for quote in FX_QUOTES):
                 return current, False
         except Exception:
             pass
@@ -889,18 +891,14 @@ def ensure_fx(conn, max_age_seconds=3600):
 
 
 def convert_amount(amount_usd, amount_eur, fx):
-    usd_eur = fx.get("USD/EUR")
-    usd_try = fx.get("USD/TRY")
-    usd_eur_rate = usd_eur["rate"] if usd_eur else None
-    usd_try_rate = usd_try["rate"] if usd_try else None
+    rates = {code: (fx.get(f"USD/{code.upper()}") or {"rate": None})["rate"] for code in CURRENCIES if code != "usd"}
     usd = amount_usd
-    eur = amount_eur
-    if usd is None and eur is not None and usd_eur_rate:
-        usd = eur / usd_eur_rate
-    if eur is None and usd is not None and usd_eur_rate:
-        eur = usd * usd_eur_rate
-    try_value = usd * usd_try_rate if usd is not None and usd_try_rate else None
-    return {"usd": usd, "eur": eur, "try": try_value}
+    if usd is None and amount_eur is not None and rates["eur"]:
+        usd = amount_eur / rates["eur"]
+    out = {"usd": usd, **{code: usd * rate if usd is not None and rate else None for code, rate in rates.items()}}
+    if amount_eur is not None:
+        out["eur"] = amount_eur
+    return out
 
 
 def price_stats(values):
@@ -933,11 +931,9 @@ def display_prices(price_rows, fx, printing_price=None, tcg=None):
         eur = price if currency == "EUR" else None
         converted = convert_amount(usd, eur, fx)
         sources[source] = {
+            **converted,
             "price": price,
             "currency": currency,
-            "usd": converted["usd"],
-            "eur": converted["eur"],
-            "try": converted["try"],
             "fetched_at": row["fetched_at"],
         }
     # Owned printing's TCGplayer price beats the generic card quote when it is higher.
@@ -961,11 +957,9 @@ def display_prices(price_rows, fx, printing_price=None, tcg=None):
     elif printing is not None and (tcg_usd is None or printing > tcg_usd):
         converted = convert_amount(printing, None, fx)
         sources["tcgplayer"] = {
+            **converted,
             "price": printing,
             "currency": "USD",
-            "usd": converted["usd"],
-            "eur": converted["eur"],
-            "try": converted["try"],
             "fetched_at": (sources.get("tcgplayer") or {}).get("fetched_at"),
         }
         tcg_usd = printing

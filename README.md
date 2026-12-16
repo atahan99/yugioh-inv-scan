@@ -12,9 +12,9 @@ Local Flask + SQLite inventory from scanned Yu-Gi-Oh! card PDFs. Detects cards (
 - Apple Vision OCR; optional [olmOCR 2 7B](https://lmstudio.ai/models/allenai/olmocr-2-7b) via LM Studio on weak reads.
 - Optional second opinion on every card from a vision model in LM Studio ([Gemma 4 31B](https://lmstudio.ai/models/google/gemma-4-31b) by default).
 - Match catalog and artwork, review uncertain hits, then search and filter the collection.
-- Estimate value in USD, EUR, and TRY.
+- Estimate value in USD, EUR, GBP, CAD, and TRY.
 - Price each card from TCGplayer by exact printing and edition.
-- Export CSV or PDF, with or without prices, plus a sell sheet for a card shop.
+- Export CSV or PDF, with or without prices, a simple CSV or compact PDF (name, rarity, edition, type, price), plus a sell sheet for a card shop. Priced exports use up to two currencies, picked in the Export menu.
 
 ## Requirements
 
@@ -123,7 +123,7 @@ Edition N/A means no stamp under the artwork, so the card is priced as Unlimited
 
 ## Sell sheet
 
-Export menu → Sell sheet (PDF or CSV). Identical cards share one line with a quantity, and lines are sorted by value, highest first. Each line shows TCGplayer Low, Market, Mid and High, the unit price, the line total in USD and TRY, and a link to the TCGplayer product.
+Export menu → Sell sheet (PDF or CSV). Identical cards share one line with a quantity, and lines are sorted by value, highest first. Each line shows TCGplayer Low, Market, Mid and High, the unit price, the line total in the currencies picked in the Export menu, and a link to the TCGplayer product.
 
 Two price bases:
 

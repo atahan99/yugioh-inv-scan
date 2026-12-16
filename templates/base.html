@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Yu-Gi-Oh Inventory{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=53">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=54">
 </head>
 <body>
   <!--
@@ -29,17 +29,27 @@
       <a href="{{ url_for('about') }}" {% if request.endpoint == 'about' %}aria-current="page"{% endif %}>About</a>
       <details class="export-menu">
         <summary aria-haspopup="menu">Export</summary>
-        <div class="export-menu-list" role="menu">
+        <div class="export-menu-list">
+          <fieldset class="export-currencies">
+            <legend>Prices in (up to 2)</legend>
+            {% for code, symbol in currencies.items() %}
+            <label><input type="checkbox" value="{{ code }}"{% if code in ("usd", "try") %} checked{% endif %}> {{ symbol }} {{ code|upper }}</label>
+            {% endfor %}
+          </fieldset>
+          <div role="menu">
           <a href="{{ url_for('export_csv') }}" role="menuitem">CSV</a>
           <a href="{{ url_for('export_csv', prices=0) }}" role="menuitem">CSV (no prices)</a>
+          <a href="{{ url_for('export_simple', fmt='csv') }}" role="menuitem">CSV (simple)</a>
           <a href="{{ url_for('export_pdf') }}" role="menuitem">PDF</a>
           <a href="{{ url_for('export_pdf', prices=0) }}" role="menuitem">PDF (no prices)</a>
+          <a href="{{ url_for('export_simple', fmt='pdf') }}" role="menuitem">PDF (simple)</a>
           <a href="{{ url_for('export_pdf_grid', grid='7x5') }}" role="menuitem">PDF (grid 7×5)</a>
           <a href="{{ url_for('export_pdf_grid', grid='6x4') }}" role="menuitem">PDF (grid 6×4)</a>
           <a href="{{ url_for('export_sell', fmt='pdf', basis='best') }}" role="menuitem">Sell sheet PDF (best of Market/Mid)</a>
           <a href="{{ url_for('export_sell', fmt='pdf', basis='market') }}" role="menuitem">Sell sheet PDF (Market)</a>
           <a href="{{ url_for('export_sell', fmt='csv', basis='best') }}" role="menuitem">Sell sheet CSV (best of Market/Mid)</a>
           <a href="{{ url_for('export_sell', fmt='csv', basis='market') }}" role="menuitem">Sell sheet CSV (Market)</a>
+          </div>
         </div>
       </details>
     </nav>
@@ -68,6 +78,6 @@
   <dialog class="zoom" id="zoom" aria-label="Zoomed card">
     <img alt="">
   </dialog>
-  <script src="{{ url_for('static', filename='app.js') }}?v=13"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=15"></script>
 </body>
 </html>

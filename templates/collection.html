@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% macro currency_data(amounts) %}{% for code in currencies %} data-{{ code }}="{{ amounts|cash(code) }}"{% endfor %}{% endmacro %}
 {% block title %}Collection{% endblock %}
 {% block body %}
 <section class="collection-summary" aria-label="Collection summary">
@@ -26,34 +27,28 @@
     <div class="summary-heading">
       <span class="summary-label">TCGplayer value</span>
       <div class="currency-switch" role="group" aria-label="Display currency">
-        <button type="button" data-currency="usd" aria-pressed="true">USD</button>
-        <button type="button" data-currency="eur" aria-pressed="false">EUR</button>
-        <button type="button" data-currency="try" aria-pressed="false">TRY</button>
+        {% for code, symbol in currencies.items() %}
+        <button type="button" data-currency="{{ code }}" aria-pressed="{{ 'true' if code == 'usd' else 'false' }}"><span>{{ symbol }}</span><span>{{ code|upper }}</span></button>
+        {% endfor %}
       </div>
     </div>
     <div class="summary-amounts{% if market %} has-source{% endif %}">
       <div>
-        <strong class="currency-value"
-                data-usd="USD {{ collection_value.average.usd|money }}"
-                data-eur="EUR {{ collection_value.average.eur|money }}"
-                data-try="TRY {{ collection_value.average.try|money }}">USD {{ collection_value.average.usd|money }}</strong>
+        <strong class="currency-value"{{ currency_data(collection_value.average) }}>{{ collection_value.average|cash("usd") }}</strong>
         <span class="summary-note">{{ collection_value.priced_cards }} priced cards</span>
       </div>
       {% if market %}
       <div class="summary-source">
         <span class="summary-label">{{ price_source_labels[market] }} total</span>
-        <strong class="currency-value"
-                data-usd="USD {{ collection_value.source.usd|money }}"
-                data-eur="EUR {{ collection_value.source.eur|money }}"
-                data-try="TRY {{ collection_value.source.try|money }}">USD {{ collection_value.source.usd|money }}</strong>
+        <strong class="currency-value"{{ currency_data(collection_value.source) }}>{{ collection_value.source|cash("usd") }}</strong>
         <span class="summary-note">{{ collection_value.source_priced }} priced cards</span>
       </div>
       {% endif %}
     </div>
     <div class="summary-range" aria-label="Estimated collection value range">
-      <span class="range-row"><b>Market</b><span class="currency-value" data-usd="USD {{ collection_value.low.usd|money }}" data-eur="EUR {{ collection_value.low.eur|money }}" data-try="TRY {{ collection_value.low.try|money }}">USD {{ collection_value.low.usd|money }}</span></span>
-      <span class="range-row"><b>Best</b><span class="currency-value" data-usd="USD {{ collection_value.best.usd|money }}" data-eur="EUR {{ collection_value.best.eur|money }}" data-try="TRY {{ collection_value.best.try|money }}">USD {{ collection_value.best.usd|money }}</span></span>
-      <span class="range-row"><b>High</b><span class="currency-value" data-usd="USD {{ collection_value.high.usd|money }}" data-eur="EUR {{ collection_value.high.eur|money }}" data-try="TRY {{ collection_value.high.try|money }}">USD {{ collection_value.high.usd|money }}</span></span>
+      <span class="range-row"><b>Market</b><span class="currency-value"{{ currency_data(collection_value.low) }}>{{ collection_value.low|cash("usd") }}</span></span>
+      <span class="range-row"><b>Best</b><span class="currency-value"{{ currency_data(collection_value.best) }}>{{ collection_value.best|cash("usd") }}</span></span>
+      <span class="range-row"><b>High</b><span class="currency-value"{{ currency_data(collection_value.high) }}>{{ collection_value.high|cash("usd") }}</span></span>
     </div>
     {% if fx.usd_try %}
     <span class="summary-note" data-fx-rate hidden>
@@ -263,10 +258,7 @@
           {% if public_preview %}
           <td class="num table-price">Private</td>
           {% else %}
-          <td class="num currency-value table-price"
-              data-usd="{{ item.listed.usd|money if item.listed and item.listed.usd is not none else '—' }}"
-              data-eur="{{ item.listed.eur|money if item.listed and item.listed.eur is not none else '—' }}"
-              data-try="{{ item.listed.try|money if item.listed and item.listed.try is not none else '—' }}">{{ item.listed.usd|money if item.listed and item.listed.usd is not none else "—" }}</td>
+          <td class="num currency-value table-price"{{ currency_data(item.listed) }}>{{ item.listed|cash("usd") }}</td>
           {% endif %}
           <td class="num">{{ "%.2f"|format(item.identification_confidence) if item.identification_confidence is not none else "—" }}</td>
           <td><span class="tag {{ item.review_status }}">{{ item.review_status }}</span></td>

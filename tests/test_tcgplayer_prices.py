@@ -88,9 +88,9 @@ def test_sell_lines_group_and_sort():
     def item(uid, name, usd):
         return {"card_uid": uid, "card_name": name, "set_code": "LOB-EN001", "rarity": "Rare", "edition": "N/A",
                 "prices": {"best": {"usd": usd}, "preferred": {"usd": usd}, "match": "exact", "sources": {}}}
-    lines = sell_lines([item("1", "Cheap", 1.0), item("2", "Dear", 5.0), item("3", "Cheap", 1.0)], "best", 30.0)
+    lines = sell_lines([item("1", "Cheap", 1.0), item("2", "Dear", 5.0), item("3", "Cheap", 1.0)], "best", {"USD/TRY": {"rate": 30.0}})
     assert [line["name"] for line in lines] == ["Dear", "Cheap"]
-    assert lines[1]["qty"] == 2 and lines[1]["total"] == 2.0 and lines[1]["total_try"] == 60.0
+    assert lines[1]["qty"] == 2 and lines[1]["total"] == 2.0 and lines[1]["totals"]["try"] == 60.0
     assert lines[0]["edition"] == "Unlimited"
     thin = item("4", "Spike", 44.0)
     thin["prices"]["sources"] = {"tcgplayer": {"low": 0.35}}
